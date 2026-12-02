@@ -11,6 +11,7 @@ import argparse
 import base64
 import hashlib
 import json
+import os
 import textwrap
 import zipfile
 import zlib
@@ -19,7 +20,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-NOTEBOOK_PATH = REPO_ROOT / "kaggle/glm53-flash-ram-offload.ipynb"
+NOTEBOOK_PATH = REPO_ROOT / "output/glm53-flash-ram-offload.ipynb"
 APP_SOURCE_ROOT = REPO_ROOT / "kaggle/glm53_offload"
 VENDOR_SOURCE_ROOT = REPO_ROOT / "kaggle/vendor/glm53"
 APP_ENTRYPOINT = APP_SOURCE_ROOT / "run.py"
@@ -180,8 +181,12 @@ def _code(source: str, *, hidden: bool = False) -> dict[str, Any]:
 
 
 def _configuration_cell(
-    run_model: bool, experiment_mode: str = "full", quant: str = "Q6_K_XL"
+    run_model: bool,
+    experiment_mode: str = "full",
+    quant: str = "Q6_K_XL",
+    wandb_entity: str | None = None,
 ) -> str:
+    wandb_entity = wandb_entity or os.environ.get("WANDB_ENTITY", "your-wandb-entity")
     return f"""# Human-editable experiment settings.
 QUANT = {quant!r}
 EXPERIMENT_MODE = {experiment_mode!r}  # comparison, full or expert_profile
@@ -215,7 +220,7 @@ INPUTS = []  # Optional: [{{"text": "...", "images": ["/kaggle/input/.../image.j
 RUN_MODEL = {run_model}
 WANDB_MODE = {("online" if run_model else "disabled")!r}  # online, offline or disabled
 WANDB_PROJECT = "glm53-kaggle-tpu"
-WANDB_ENTITY = "your-wandb-entity"
+WANDB_ENTITY = {wandb_entity!r}
 WEAVE_ENABLED = {run_model}  # Fine-grained traces; requires online W&B authentication.
 ALLOW_TRACKING_FALLBACK = False  # Tracking must be online before loading model weights.
 REQUIRE_LIVE_TRACKING = {run_model}  # Verify server-visible Weave spans and W&B heartbeats.
@@ -290,7 +295,13 @@ if comparison_report["status"] not in ("PASS", "PREFLIGHT_ONLY"):
 """
 
 
-def _bootstrap_cell(encoded_payload: str, payload_sha256: str, archive_sha256: str) -> str:
+def _bootstrap_cell(
+    encoded_payload: str,
+    payload_sha256: str,
+    archive_sha256: str,
+    kaggle_username: str | None = None,
+) -> str:
+    kaggle_username = kaggle_username or os.environ.get("KAGGLE_USERNAME", "your-kaggle-username")
     # Short literal lines add enough whitespace/JSON escaping to exceed Kaggle's
     # source limit. This hidden payload stays byte-identical after concatenation.
     wrapped_payload = "\n".join(
@@ -320,7 +331,7 @@ if hashlib.sha256(_archive_bytes).hexdigest() != _EXPECTED_ARCHIVE_SHA256:
 _dataset_bundle_name = "glm53-offload-runtime.bundle"
 _dataset_roots = (
     Path("/kaggle/input/glm53-spill-engine"),
-    Path("/kaggle/input/datasets/your-kaggle-username/glm53-spill-engine"),
+    Path("/kaggle/input/datasets/{kaggle_username}/glm53-spill-engine"),
 )
 _dataset_bundles = [root / _dataset_bundle_name for root in _dataset_roots
                     if (root / _dataset_bundle_name).is_file()]
@@ -801,6 +812,8 @@ def build_notebook(
     experiment_mode: str = "full",
     quant: str = "Q6_K_XL",
     beamng_bundle: Path | None = None,
+    kaggle_username: str | None = None,
+    wandb_entity: str | None = None,
 ) -> dict[str, Any]:
     if experiment_mode not in ("full", "expert_profile", "comparison"):
         raise ValueError("unknown experiment mode")
@@ -926,7 +939,7 @@ engine work, not generated answers. Original short-answer batches use different
 case subsets and should not be used alone to infer batching speedup.
 """
         ),
-        _code(_configuration_cell(run_model, experiment_mode, quant)),
+        _code(_configuration_cell(run_model, experiment_mode, quant, wandb_entity)),
         _markdown(
             """## Prepare the bundled runtime
 
@@ -943,6 +956,7 @@ notebook's SHA-256 before it is used. A mismatched version stops immediately.
                 encoded_payload,
                 _sha256(source_manifest_bytes),
                 _sha256(archive),
+                kaggle_username,
             ),
             hidden=True,
         ),
@@ -1197,6 +1211,8 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Build a validation copy with RUN_MODEL=False; never starts model loading.",
     )
+    parser.add_argument("--kaggle-username", help="Kaggle username (or KAGGLE_USERNAME env var)")
+    parser.add_argument("--wandb-entity", help="W&B entity (or WANDB_ENTITY env var)")
     return parser.parse_args()
 
 
@@ -1215,6 +1231,8 @@ def main() -> None:
         ),
         quant=args.quant or "Q6_K_XL",
         beamng_bundle=args.beamng_bundle,
+        kaggle_username=args.kaggle_username,
+        wandb_entity=args.wandb_entity,
     )
     if args.embed_key_file is not None:
         embed_tracking_key(notebook, out_path, args.embed_key_file)

@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import io
 import json
+import os
 import shutil
 import zipfile
 from pathlib import Path
@@ -77,8 +78,13 @@ def build(
     rounding_probe=False,
     torch_comparison=False,
     quality_first=False,
+    kaggle_username=None,
+    wandb_entity=None,
 ):
     from sys import path
+
+    kaggle_username = kaggle_username or os.environ.get("KAGGLE_USERNAME", "your-kaggle-username")
+    wandb_entity = wandb_entity or os.environ.get("WANDB_ENTITY", "your-wandb-entity")
 
     path.insert(0, str(ROOT / "kaggle"))
     from qwen38_tpu.trial import validate_batches
@@ -158,7 +164,7 @@ def build(
         max_no_progress_seconds=900,
         wandb_mode="online",
         wandb_project="qwen38-kaggle-tpu",
-        wandb_entity="your-wandb-entity",
+        wandb_entity=wandb_entity,
         weave_enabled=True,
         trace_prefix="qwen38",
         allow_tracking_fallback=True,
@@ -204,7 +210,7 @@ def build(
     (dataset / "dataset-metadata.json").write_text(
         json.dumps(
             dict(
-                id="your-kaggle-username/qwen38-flash-next-engine",
+                id=f"{kaggle_username}/qwen38-flash-next-engine",
                 title="Qwen3.8 Flash Next JAX TPU engine",
                 licenses=[dict(name="other")],
             ),
@@ -547,7 +553,7 @@ if _process.returncode or _failed:
     (notebook / "kernel-metadata.json").write_text(
         json.dumps(
             dict(
-                id="your-kaggle-username/qwen38-flash-next-v5e8",
+                id=f"{kaggle_username}/qwen38-flash-next-v5e8",
                 title="Qwen38 Flash Next V5E8",
                 code_file="qwen38-v5e8.ipynb",
                 language="python",
@@ -562,7 +568,7 @@ if _process.returncode or _failed:
                     "gcr.io/kaggle-private-byod/python-tpuvm@sha256:"
                     "a2111cb9be558ea4bc187754bb95d7b65e90d8259434f1eb0e0ab1193ff498c0"
                 ),
-                dataset_sources=["your-kaggle-username/qwen38-flash-next-engine"],
+                dataset_sources=[f"{kaggle_username}/qwen38-flash-next-engine"],
                 kernel_sources=[],
                 competition_sources=[],
             ),
@@ -614,6 +620,8 @@ def main():
         type=Path,
         help="Embed the authorized task key only in the private notebook under ignored output/.",
     )
+    parser.add_argument("--kaggle-username", help="Kaggle username (or KAGGLE_USERNAME env var)")
+    parser.add_argument("--wandb-entity", help="W&B entity (or WANDB_ENTITY env var)")
     args = parser.parse_args()
     print(
         build(
@@ -630,6 +638,8 @@ def main():
             rounding_probe=args.rounding_probe,
             torch_comparison=args.torch_comparison,
             quality_first=args.quality_first,
+            kaggle_username=args.kaggle_username,
+            wandb_entity=args.wandb_entity,
         )
     )
 

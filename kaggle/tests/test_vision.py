@@ -71,10 +71,14 @@ def test_preprocess_patch_order_temporal_duplication_and_black_padding():
 def test_image_tower_shape_is_checked_before_embedding_injection():
     from io import BytesIO
 
-    from test_run import Tokenizer
+    class _DummyTokenizer:
+        def convert_tokens_to_ids(self, token):
+            return 154854
 
     image = BytesIO()
     Image.new("RGB", (56, 56), "red").save(image, format="PNG")
-    chat = worker.VisionChat(Tokenizer(), lambda patches, grids: np.zeros((1, 4)), hidden_size=4)
+    chat = worker.VisionChat(
+        _DummyTokenizer(), lambda patches, grids: np.zeros((1, 4)), hidden_size=4
+    )
     with pytest.raises(ValueError, match="vision encoder shape"):
         chat.image(image.getvalue())

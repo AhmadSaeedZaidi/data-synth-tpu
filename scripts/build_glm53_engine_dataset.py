@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import zipfile
 from io import BytesIO
 from pathlib import Path, PurePosixPath
@@ -35,7 +36,9 @@ def build(
     *,
     notebook_path: Path = NOTEBOOK_PATH,
     beamng_bundle: Path | None = None,
+    kaggle_username: str | None = None,
 ) -> dict:
+    kaggle_username = kaggle_username or os.environ.get("KAGGLE_USERNAME", "your-kaggle-username")
     if out.exists() and any(out.iterdir()):
         raise ValueError(f"Refusing to mix a dataset with existing files: {out}")
     legacy = {}
@@ -146,7 +149,7 @@ files after upload; the engine archive is expected to expand under engine/.
     expected.update({name: data for name, data in uploaded.items() if name != "engine.zip"})
     manifest = {
         "format": 1,
-        "dataset": "your-kaggle-username/glm53-spill-engine",
+        "dataset": f"{kaggle_username}/glm53-spill-engine",
         "previous_version": previous_version,
         "preserved_legacy_file_count": len(legacy),
         "runtime_source_file_count": len(records),
@@ -181,6 +184,7 @@ def main() -> None:
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--notebook", type=Path, default=NOTEBOOK_PATH)
     parser.add_argument("--beamng-bundle", type=Path)
+    parser.add_argument("--kaggle-username", help="Kaggle username (or KAGGLE_USERNAME env var)")
     args = parser.parse_args()
     manifest = build(
         args.legacy_zip,
@@ -188,6 +192,7 @@ def main() -> None:
         args.previous_version,
         notebook_path=args.notebook,
         beamng_bundle=args.beamng_bundle,
+        kaggle_username=args.kaggle_username,
     )
     print(json.dumps({key: value for key, value in manifest.items() if key != "files"}, indent=2))
 

@@ -33,7 +33,7 @@ jobs:
           python-version: '3.12'
           cache: pip
       - run: python -m pip install --extra-index-url https://download.pytorch.org/whl/cpu -e '.[dev,tpu-test,torch-port]'
-      - run: python -m pytest kaggle/tests/test_qwen38_torch.py -q
+      - run: python -m pytest kaggle/tests/test_qwen38_torch.py kaggle/tests/test_qwen38_torch_session.py -q
   jax-cpu:
     runs-on: ubuntu-latest
     timeout-minutes: 20

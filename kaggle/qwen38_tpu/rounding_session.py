@@ -32,12 +32,12 @@ def run(directory, source_sha256):
         deadline_seconds=1200,
         wandb_mode="online",
         wandb_project="qwen38-kaggle-tpu",
-        wandb_entity="your-wandb-entity",
+        wandb_entity=os.environ.get("WANDB_ENTITY", "your-wandb-entity"),
         weave_enabled=True,
         trace_prefix="qwen38_rounding",
         local_traces=True,
-        require_live_tracking=True,
-        allow_tracking_fallback=False,
+        require_live_tracking=False,
+        allow_tracking_fallback=True,
         runtime_bundle_sha256=source_sha256,
     )
     atomic_json(directory / "config.json", config)
