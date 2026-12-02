@@ -303,10 +303,18 @@ def rope(x, positions, c):
     return jnp.concatenate((rotated, x[..., c.rotary_dim :]), -1)
 
 
-def qsa_step(x, w, cache, lengths, positions, active, c):
+def qsa_step(x, w, cache, lengths, positions, active, c, *, scale_gather=None, mesh=None):
     from .attention_cache import step
 
-    return step(x, w, cache, lengths, positions, active, c)
+    return step(x, w, cache, lengths, positions, active, c, scale_gather=scale_gather, mesh=mesh)
+
+
+def qsa_prefill_chunk(x, w, cache, lengths, positions, active, c, *, scale_gather=None, mesh=None):
+    from .attention_cache import qsa_prefill_chunk as _qsa_prefill_chunk
+
+    return _qsa_prefill_chunk(
+        x, w, cache, lengths, positions, active, c, scale_gather=scale_gather, mesh=mesh
+    )
 
 
 def ple_step(x, features, w, history, active, c):

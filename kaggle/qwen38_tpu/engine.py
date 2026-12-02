@@ -18,6 +18,7 @@ from .math import (
     gdn_step,
     linear,
     ple_step,
+    qsa_prefill_chunk,
     qsa_step,
     residual_read,
     residual_write,
@@ -85,7 +86,7 @@ class Engine:
         def prepare(x, w, cache, lengths, pos, active, *, qsa):
             mixed, inject = residual_read(x, w["attn_gr"], c)
             if qsa:
-                y, cache = qsa_step(mixed, w["attn"], cache, lengths, pos, active, c)
+                y, cache = qsa_step(mixed, w["attn"], cache, lengths, pos, active, c, mesh=mesh)
             else:
                 y, cache = gdn_step(mixed, w["attn"], cache, active, c)
             x = residual_write(x, y, inject, c)
@@ -114,25 +115,25 @@ class Engine:
             out_shardings=NamedSharding(mesh, P(None, "expert")),
         )
 
+        def final_argmax(x, w, head):
+            logits = linear(residual_read(x, w, c)[0], head)
+            return jnp.argmax(logits, axis=-1), jnp.sum(~jnp.isfinite(logits), axis=-1)
+
+        self.final_argmax = jax.jit(
+            final_argmax,
+            out_shardings=(self.replica, self.replica),
+        )
+
         def chunk_prepare(x, w, cache, lengths, pos, active, *, qsa):
             batch, steps, width = x.shape
             flat = x.reshape(batch * steps, width)
             mixed, inject = residual_read(flat, w["attn_gr"], c)
             mixed = mixed.reshape(batch, steps, c.hidden)
             if qsa:
-                indices = lengths[:, None] + jnp.cumsum(active, axis=1) - 1
-
-                def attend(state, inputs):
-                    token, index, position, mask = inputs
-                    y, state = qsa_step(token, w["attn"], state, index, position, mask, c)
-                    return state, y
-
-                cache, attended = jax.lax.scan(
-                    attend,
-                    cache,
-                    (mixed.swapaxes(0, 1), indices.T, pos.swapaxes(0, 1), active.T),
+                attended, cache = qsa_prefill_chunk(
+                    mixed, w["attn"], cache, lengths, pos, active, c, mesh=mesh
                 )
-                attended = attended.swapaxes(0, 1).reshape(batch * steps, c.hidden)
+                attended = attended.reshape(batch * steps, c.hidden)
             elif gdn_prefill == "chunked":
                 attended, cache = gdn_chunk(mixed, w["attn"], cache, active, c)
                 attended = attended.reshape(batch * steps, c.hidden)
@@ -444,6 +445,12 @@ class Engine:
         if row is not None:
             hidden = hidden[row : row + 1]
         return self.final(hidden, self.final_weights, self.head)
+
+    def logits_argmax(self, *, row=None):
+        hidden = self.state["hidden"]
+        if row is not None:
+            hidden = hidden[row : row + 1]
+        return self.final_argmax(hidden, self.final_weights, self.head)
 
     def forward_chunk(self, embedding, features, positions, active, *, observe_layer=None):
         """Layer-wise prompt chunking reuses each expert across B * T requests."""

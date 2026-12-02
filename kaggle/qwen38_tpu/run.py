@@ -290,12 +290,19 @@ def generate(
     decode_seconds, forward_tokens, allocated_row_steps, decode_steps = 0.0, 0, 0, 0
     host_lookup_seconds = model_step_seconds = selection_seconds = 0.0
     profiled = False
+    use_fused_argmax = hasattr(engine, "logits_argmax")
+    selected_step = None
     decode_started = time.perf_counter()
     with tracing.span("decode", batch=batch, max_tokens=int(limits.max())) as decode_metrics:
         for step in range(int(limits.max())):
             started = time.perf_counter()
-            selected = np.asarray(checked_argmax(logits), np.int64)
-            ids, invalid = selected[:, 0], np.where(active, selected[:, 1], 0)
+            if selected_step is not None:
+                raw_ids, raw_invalid = jax.device_get(selected_step)
+                ids = np.asarray(raw_ids, np.int64)
+                invalid = np.where(active, np.asarray(raw_invalid, np.int64), 0)
+            else:
+                selected = np.asarray(checked_argmax(logits), np.int64)
+                ids, invalid = selected[:, 0], np.where(active, selected[:, 1], 0)
             if invalid.any():
                 error = InvalidLogitsError(step, invalid, prompts)
                 with tracing.span("invalid_logits") as diagnostic:
@@ -340,9 +347,14 @@ def generate(
             trace = optional_device_trace(profile_directory) if profiling else nullcontext()
             with trace:
                 engine.forward(embedding, features, pos, active)
-                logits = engine.logits()
-                if profiling:
-                    logits.block_until_ready()
+                if use_fused_argmax:
+                    selected_step = engine.logits_argmax()
+                    if profiling:
+                        jax.block_until_ready(selected_step)
+                else:
+                    logits = engine.logits()
+                    if profiling:
+                        logits.block_until_ready()
             profiled |= profiling
             model_step_seconds += time.perf_counter() - model_started
             decode_seconds += time.perf_counter() - started

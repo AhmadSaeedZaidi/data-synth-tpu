@@ -129,6 +129,20 @@ class VisionEncoder:
         self.weights, self.config = weights, config
         self.step = jax.jit(lambda x, w, pos: block(x, w, pos, config))
         self.merge = jax.jit(self._merge)
+        if weights["blocks"]:
+            self._stacked_blocks = jax.tree.map(lambda *xs: jnp.stack(xs), *weights["blocks"])
+
+            def _run(x, blocks, coordinates):
+                def scan_step(carry, layer_w):
+                    return block(carry, layer_w, coordinates, config), None
+
+                x, _ = jax.lax.scan(scan_step, x, blocks)
+                return self._merge(x)
+
+            self._encode_core = jax.jit(_run)
+        else:
+            self._stacked_blocks = None
+            self._encode_core = None
 
     def _merge(self, x):
         c, w = self.config, self.weights
@@ -149,8 +163,8 @@ class VisionEncoder:
         coordinates = jnp.asarray(patch_order(gh, gw, c.merge))
         x = affine(jnp.asarray(patches, w["patch"]["weight"].dtype), w["patch"])
         x = x + interpolate_positions(w["position"], gh, gw, c).astype(x.dtype)
-        for weights in w["blocks"]:
-            x = self.step(x, weights, coordinates)
+        if self._encode_core is not None:
+            return self._encode_core(x, self._stacked_blocks, coordinates)
         return self.merge(x)
 
 
