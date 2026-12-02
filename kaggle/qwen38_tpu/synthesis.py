@@ -272,9 +272,7 @@ def run_card(
         produce(reserve_requests, cutoff)
     if clock() + 120 < min(start + 320 * 60, hard_stop):
         report["layer_zero"] = diagnose(by_name["read_text_stop_7"])
-    primary_complete = all(
-        ledger[r["request_sha256"]] == "proposal_only" for r in primary_requests
-    )
+    primary_complete = all(ledger[r["request_sha256"]] == "proposal_only" for r in primary_requests)
     if report["quality"]["failed_cases"] or "invalid_response" in ledger.values():
         stop("QUALITY_FAILED")
     else:
