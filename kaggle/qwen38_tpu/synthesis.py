@@ -61,6 +61,26 @@ def load_packet(path, expected):
         return manifest, images
 
 
+def shard_requests(requests, shard_index: int = 0, shard_count: int = 1):
+    """Deterministically assign episodes to shard_index out of shard_count."""
+    if type(shard_count) is not int or shard_count < 1:
+        raise ValueError("shard_count must be a positive integer")
+    if type(shard_index) is not int or not (0 <= shard_index < shard_count):
+        raise ValueError("shard_index must satisfy 0 <= shard_index < shard_count")
+    return [req for idx, req in enumerate(requests) if idx % shard_count == shard_index]
+
+
+def length_sorted_batches(requests, prepared, batch_size: int = 1):
+    """Group requests by prompt token length to minimize prefill/decode padding."""
+    if type(batch_size) is not int or batch_size < 1:
+        raise ValueError("batch_size must be a positive integer")
+    ordered = sorted(
+        requests,
+        key=lambda r: (len(prepared[r["request_sha256"]]["ids"]), r["request_sha256"]),
+    )
+    return [ordered[i : i + batch_size] for i in range(0, len(ordered), batch_size)]
+
+
 def run_card(
     config,
     directory,
@@ -73,8 +93,18 @@ def run_card(
     emit,
     *,
     clock=time.monotonic,
+    shard_index: int | None = None,
+    shard_count: int | None = None,
 ):
     from .evaluation.pair_review_reference import parse_pair_review
+
+    shard_index = config.get("shard_index", 0) if shard_index is None else shard_index
+    shard_count = config.get("shard_count", 1) if shard_count is None else shard_count
+    batch_size = config.get("synthesis_batch_size", 1)
+    if type(batch_size) is not int or batch_size < 1:
+        raise ValueError("synthesis_batch_size must be a positive integer")
+    primary_requests = shard_requests(packet["requests"], shard_index, shard_count)
+    reserve_requests = shard_requests(packet["reserve_requests"], shard_index, shard_count)
 
     start = config["session_started_monotonic"]
     hard_stop = start + config["deadline_seconds"] - 720
@@ -89,11 +119,16 @@ def run_card(
         effort=config["reasoning_effort"],
         cache=config["kv_cache_dtype"],
         context=config["max_context"],
-        batch=1,
+        batch=batch_size,
     )
-    all_tasks = packet["requests"] + packet["reserve_requests"]
+    all_tasks = primary_requests + reserve_requests
     ledger = {r["request_sha256"]: "pending" for r in all_tasks}
-    report["synthesis"] = dict(identity=identity, requests=ledger, training_ready=False)
+    report["synthesis"] = dict(
+        identity=identity,
+        shard=dict(index=shard_index, count=shard_count),
+        requests=ledger,
+        training_ready=False,
+    )
     by_name = {p["case"]["name"]: p for p in evaluation}
 
     def save():
@@ -103,6 +138,7 @@ def run_card(
 
     def produce(requests, cutoff):
         durations = []
+        pending = []
         for request in requests:
             key = request["request_sha256"]
             path = receipts / f"{key}.json"
@@ -117,37 +153,45 @@ def run_card(
                     raise ValueError("Synthesis resume identity differs")
                 ledger[key] = receipt["status"]
                 save()
-                continue
+            else:
+                pending.append(request)
+        batches = (
+            length_sorted_batches(pending, prepared, batch_size)
+            if batch_size > 1
+            else [[request] for request in pending]
+        )
+        for batch in batches:
             estimate = max([900, *durations])
             if clock() + estimate > cutoff:
                 break
-            emit(stage="synthesis", detail=request["case"]["name"])
-            result = execute([prepared[key]])
+            emit(stage="synthesis", detail=",".join(r["case"]["name"] for r in batch))
+            result = execute([prepared[r["request_sha256"]] for r in batch])
             durations.append(result["prefill_seconds"] + result["decode_seconds"])
-            row = result["cases"][0]
-            valid = row["passed"] is True
-            parsed = (
-                parse_pair_review(
-                    row["answer"], request["case"]["match"]["duration_seconds"]
-                ).model_dump()
-                if valid
-                else None
-            )
-            state = "proposal_only" if valid else "invalid_response"
-            receipt = dict(
-                identity=identity,
-                request_sha256=key,
-                episode_id=request["episode_id"],
-                frames=request["frames"],
-                condition=request["condition"],
-                grounding_source_sha256=request.get("grounding_source_sha256"),
-                status=state,
-                training_ready=False,
-                parsed=parsed,
-                result=result,
-            )
-            atomic_json(path, receipt)
-            ledger[key] = state
+            for request, row in zip(batch, result["cases"], strict=True):
+                key = request["request_sha256"]
+                valid = row["passed"] is True
+                parsed = (
+                    parse_pair_review(
+                        row["answer"], request["case"]["match"]["duration_seconds"]
+                    ).model_dump()
+                    if valid
+                    else None
+                )
+                state = "proposal_only" if valid else "invalid_response"
+                receipt = dict(
+                    identity=identity,
+                    request_sha256=key,
+                    episode_id=request["episode_id"],
+                    frames=request["frames"],
+                    condition=request["condition"],
+                    grounding_source_sha256=request.get("grounding_source_sha256"),
+                    status=state,
+                    training_ready=False,
+                    parsed=parsed,
+                    result=result,
+                )
+                atomic_json(receipts / f"{key}.json", receipt)
+                ledger[key] = state
             save()
 
     def evaluate(prompt):
@@ -166,7 +210,7 @@ def run_card(
         stop("QUALITY_FAILED")
         return
     # Reserve the full control suite if the initial load was slow.
-    produce(packet["requests"], min(start + 2.5 * 3600, hard_stop - 75 * 60))
+    produce(primary_requests, min(start + 2.5 * 3600, hard_stop - 75 * 60))
     for prompt in evaluation:
         if prompt["case"]["name"] != sentinel["name"]:
             if clock() >= hard_stop - 900:
@@ -224,12 +268,12 @@ def run_card(
     }
     if not report["quality"]["failed_cases"]:
         cutoff = min(start + 295 * 60, hard_stop - 30 * 60)
-        produce(packet["requests"], cutoff)
-        produce(packet["reserve_requests"], cutoff)
+        produce(primary_requests, cutoff)
+        produce(reserve_requests, cutoff)
     if clock() + 120 < min(start + 320 * 60, hard_stop):
         report["layer_zero"] = diagnose(by_name["read_text_stop_7"])
     primary_complete = all(
-        ledger[r["request_sha256"]] == "proposal_only" for r in packet["requests"]
+        ledger[r["request_sha256"]] == "proposal_only" for r in primary_requests
     )
     if report["quality"]["failed_cases"] or "invalid_response" in ledger.values():
         stop("QUALITY_FAILED")

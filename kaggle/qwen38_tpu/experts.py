@@ -84,7 +84,7 @@ def expert_parallel(
                 packed = table[selected].reshape(out, width // block, size)
                 if compute == "int8_q8" and qtype == "Q8_0":
                     return packed
-                return dequantize_rows(packed, qtype, width, backend="jax", dtype=x.dtype)
+                return compute_cast(dequantize_rows(packed, qtype, width, backend="jax"), x.dtype)
 
             # Unpack once per active expert, outside its row-tile loop. Packed
             # parameter tensors remain owner-sharded and are never all-gathered.
@@ -128,7 +128,7 @@ def expert_parallel(
 
         out = jax.lax.fori_loop(0, active, request, out)
         with jax.named_scope("expert_output_sum"):
-            return jax.lax.psum(out, "expert").astype(x.dtype)
+            return compute_cast(jax.lax.psum(out, "expert"), x.dtype)
 
     distributed = jax.shard_map(
         local,

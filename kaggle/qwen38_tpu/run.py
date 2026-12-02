@@ -242,7 +242,8 @@ def prefill(engine, prompts, hasher, ngrams, tokens, emit, memory=None, *, obser
                 mask,
                 observe_layer=observe_layer,
             )
-            engine.state["hidden"].block_until_ready()
+            if observe is not None:
+                engine.state["hidden"].block_until_ready()
             if memory and first % 64 == 0:
                 memory.sample("prefill", batch)
             emit(
@@ -286,46 +287,44 @@ def generate(
         else None
     )
     exhausted = np.zeros(batch, bool)
-    decode_seconds, forward_tokens, allocated_row_steps = 0.0, 0, 0
+    decode_seconds, forward_tokens, allocated_row_steps, decode_steps = 0.0, 0, 0, 0
     host_lookup_seconds = model_step_seconds = selection_seconds = 0.0
     profiled = False
     decode_started = time.perf_counter()
-    for step in range(int(limits.max())):
-        started = time.perf_counter()
-        selected = np.asarray(checked_argmax(logits), np.int64)
-        ids, invalid = selected[:, 0], np.where(active, selected[:, 1], 0)
-        if invalid.any():
-            error = InvalidLogitsError(step, invalid, prompts)
-            with tracing.span("invalid_logits") as diagnostic:
-                diagnostic.update(status="FAIL", **error.diagnostics)
-            raise error
-        if reserve is not None:
-            ids = reserve.select(ids, active, output)
-        for row in np.flatnonzero(active):
-            if int(ids[row]) in c.generation_eos:
-                active[row] = False
-            else:
-                output[row].append(int(ids[row]))
-                if len(output[row]) >= limits[row]:
-                    exhausted[row] = True
+    with tracing.span("decode", batch=batch, max_tokens=int(limits.max())) as decode_metrics:
+        for step in range(int(limits.max())):
+            started = time.perf_counter()
+            selected = np.asarray(checked_argmax(logits), np.int64)
+            ids, invalid = selected[:, 0], np.where(active, selected[:, 1], 0)
+            if invalid.any():
+                error = InvalidLogitsError(step, invalid, prompts)
+                with tracing.span("invalid_logits") as diagnostic:
+                    diagnostic.update(status="FAIL", **error.diagnostics)
+                raise error
+            if reserve is not None:
+                ids = reserve.select(ids, active, output)
+            for row in np.flatnonzero(active):
+                if int(ids[row]) in c.generation_eos:
                     active[row] = False
-        selection_seconds += time.perf_counter() - started
-        if not active.any():
-            break
-        with tracing.span(
-            "decode_step", batch=batch, active_rows=int(active.sum()), step=step
-        ) as metrics:
+                else:
+                    output[row].append(int(ids[row]))
+                    if len(output[row]) >= limits[row]:
+                        exhausted[row] = True
+                        active[row] = False
+            selection_seconds += time.perf_counter() - started
+            if not active.any():
+                break
             gather_started = time.perf_counter()
             hashes, history = hasher.step(ids, history, active)
             pos = np.asarray([[p["next_position"] + step] * 3 for p in prompts])
             embedding = tokens.gather(ids[:, None], active=active)
             features = ngrams.gather(hashes, active=active)
-            metrics["host_lookup_seconds"] = time.perf_counter() - gather_started
-            host_lookup_seconds += metrics["host_lookup_seconds"]
+            host_lookup_seconds += time.perf_counter() - gather_started
             model_started = time.perf_counter()
             # The first warm-up step compiles. Capture only the next step,
             # outside measured benchmarks, including the final vocabulary dot.
-            if profile_directory and step == 1:
+            profiling = bool(profile_directory and step == 1)
+            if profiling:
                 atomic_json(
                     Path(profile_directory).parent / "profile-context.json",
                     dict(
@@ -338,33 +337,36 @@ def generate(
                         timed_benchmark=False,
                     ),
                 )
-            trace = (
-                optional_device_trace(profile_directory)
-                if profile_directory and step == 1
-                else nullcontext()
-            )
+            trace = optional_device_trace(profile_directory) if profiling else nullcontext()
             with trace:
                 engine.forward(embedding, features, pos, active)
                 logits = engine.logits()
-                logits.block_until_ready()
-            profiled |= bool(profile_directory and step == 1)
-            metrics["model_step_seconds"] = time.perf_counter() - model_started
-            model_step_seconds += metrics["model_step_seconds"]
-            seconds = time.perf_counter() - started
-            decode_seconds += seconds
+                if profiling:
+                    logits.block_until_ready()
+            profiled |= profiling
+            model_step_seconds += time.perf_counter() - model_started
+            decode_seconds += time.perf_counter() - started
             forward_tokens += int(active.sum())
             allocated_row_steps += batch
-            metrics.update(seconds=seconds, generated_tokens=int(active.sum()))
-        if memory and step % 16 == 0:
-            memory.sample("decode", batch)
-        emit(
-            stage="decode",
-            detail=f"batch={batch} step={step + 1} active={active.sum()}",
-            decode_steps=step + 1,
-            decode_tokens=forward_tokens,
-            decode_seconds=time.perf_counter() - decode_started,
-            ngram_cache_hits=ngrams.hits,
-            ngram_cache_misses=ngrams.misses,
+            decode_steps = step + 1
+            if memory and step % 16 == 0:
+                memory.sample("decode", batch)
+            emit(
+                stage="decode",
+                detail=f"batch={batch} step={decode_steps} active={active.sum()}",
+                decode_steps=decode_steps,
+                decode_tokens=forward_tokens,
+                decode_seconds=time.perf_counter() - decode_started,
+                ngram_cache_hits=ngrams.hits,
+                ngram_cache_misses=ngrams.misses,
+            )
+        decode_metrics.update(
+            decode_steps=decode_steps,
+            forward_tokens=forward_tokens,
+            allocated_row_steps=allocated_row_steps,
+            host_lookup_seconds=host_lookup_seconds,
+            model_step_seconds=model_step_seconds,
+            selection_seconds=selection_seconds,
         )
     decode_wall_seconds = time.perf_counter() - decode_started
     if profile_directory and not profiled:
@@ -469,12 +471,12 @@ def main():
     progress.configure(directory / "progress.json")
     tracing.configure(config, directory)
 
-    def emit(*, stage=None, detail=None, **fields):
+    def emit(*, stage=None, detail=None, force=False, **fields):
         if stage is not None:
             fields["stage"] = stage
         if detail is not None:
             fields["detail"] = detail
-        progress.update(force=True, **fields)
+        progress.update(force=force, **fields)
 
     def log(item):
         if isinstance(item, dict):
@@ -777,13 +779,17 @@ def main():
         packet = None
         production_requests = []
         if config.get("synthesis_bundle"):
-            from .synthesis import load_packet
+            from .synthesis import load_packet, shard_requests
 
             packet, production_images = load_packet(
                 config["synthesis_bundle"], config["synthesis_sha256"]
             )
             images.update(production_images)
-            production_requests = packet["requests"] + packet["reserve_requests"]
+            shard_index = config.get("shard_index", 0)
+            shard_count = config.get("shard_count", 1)
+            production_requests = shard_requests(
+                packet["requests"], shard_index, shard_count
+            ) + shard_requests(packet["reserve_requests"], shard_index, shard_count)
         if config.get("quality_first", False):
             # Replay requests must use the same input/completion policy as
             # evaluation, rather than silently reverting to low-resolution OCR.
@@ -1218,7 +1224,7 @@ def main():
         if memory:
             report["memory"] = memory.summary()
         atomic_json(directory / "report.json", report)
-        emit(stage="complete", detail=report["status"])
+        emit(stage="complete", detail=report["status"], force=True)
         tracing.finish(report["status"])
         diagnostics.close()
 

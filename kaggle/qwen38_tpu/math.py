@@ -102,6 +102,66 @@ def gdn_step(x, w, cache, active, c):
     )
 
 
+def gdn_serial_chunk(x, w, cache, active, c):
+    """Serial GDN recurrence with projections and causal conv hoisted out of scan.
+
+    Runs the four token-independent input projections (qkv, alpha, beta, gate),
+    causal depthwise conv1d, and the output projection over (batch * steps, D)
+    so MXU matmuls hit full 128-row tiles, while keeping the exact per-token
+    FP32 ``delta_step`` recurrence inside ``jax.lax.scan``.
+    """
+    previous_conv, previous_state = cache
+    batch, steps, width = x.shape
+    flat = x.reshape(batch * steps, width)
+    raw = linear(flat, w["qkv"]).reshape(batch, steps, -1)
+    buf = jnp.concatenate((previous_conv, raw), axis=1)
+    taps = (
+        buf[:, j : j + steps, :].astype(jnp.float32)
+        * w["conv"].T[j].astype(jnp.float32)[None, None, :]
+        for j in range(c.conv_kernel)
+    )
+    convolved = compute_cast(sum(taps), x.dtype)
+    projected = silu(convolved)
+    cut = c.key_heads * c.state_dim
+    q = projected[..., :cut].reshape(batch, steps, c.key_heads, c.state_dim)
+    k = projected[..., cut : 2 * cut].reshape(q.shape)
+    v = projected[..., 2 * cut :].reshape(batch, steps, c.value_heads, c.state_dim)
+    a = linear(flat, w["alpha"]).reshape(batch, steps, -1).astype(jnp.float32)
+    decay = w["a"][None, None, :] * numerics.softplus(a + w["dt"][None, None, :])
+    beta = sigmoid(linear(flat, w["beta"]).reshape(batch, steps, -1)).astype(jnp.float32)
+
+    def step(state, inputs):
+        q_t, k_t, v_t, decay_t, beta_t, mask_t = inputs
+        out_t, next_state = delta_step(q_t, k_t, v_t, decay_t, beta_t, state)
+        return choose(mask_t, next_state, state), out_t
+
+    new_state, core = jax.lax.scan(
+        step,
+        previous_state,
+        (
+            q.swapaxes(0, 1),
+            k.swapaxes(0, 1),
+            v.swapaxes(0, 1),
+            decay.swapaxes(0, 1),
+            beta.swapaxes(0, 1),
+            active.T,
+        ),
+    )
+    core = core.swapaxes(0, 1)
+    z = linear(flat, w["gate"]).reshape(batch, steps, c.value_heads, c.state_dim)
+    xf = compute_cast(core, x.dtype).astype(jnp.float32)
+    normalized = compute_cast(
+        xf * jax.lax.rsqrt(jnp.mean(xf**2, -1, keepdims=True) + c.eps), x.dtype
+    )
+    out = compute_cast(normalized.astype(jnp.float32) * w["norm"] * numerics.sigmoid(z), x.dtype)
+    result = linear(out.reshape(batch * steps, -1), w["out"]).reshape(batch, steps, -1)
+    counts = jnp.sum(active, axis=1)
+    picks = (jnp.maximum(counts - 1, 0) + 1)[:, None] + jnp.arange(c.conv_kernel - 1)[None, :]
+    picked = jnp.take_along_axis(buf, picks[:, :, None], axis=1)
+    new_conv = jnp.where((counts > 0)[:, None, None], picked, previous_conv)
+    return result, (new_conv.astype(previous_conv.dtype), new_state.astype(previous_state.dtype))
+
+
 GDN_CHUNK = 64
 
 
@@ -279,6 +339,9 @@ def routes_and_shared(x, w, active, c):
     weights, ids = jax.lax.top_k(probs, c.top_k)
     weights = numerics.divide(weights, jnp.sum(weights, -1, keepdims=True))
     weights = compute_cast(jnp.where(active[:, None], weights, 0), x.dtype)
-    hidden = silu(linear(x, w["shared_gate"])) * linear(x, w["shared_up"])
-    shared = linear(hidden, w["shared_down"]) * sigmoid(linear(x, w["shared_router"])[:, None])
-    return ids, weights, shared.astype(x.dtype)
+    hidden = compute_cast(silu(linear(x, w["shared_gate"])) * linear(x, w["shared_up"]), x.dtype)
+    shared = compute_cast(
+        linear(hidden, w["shared_down"]) * sigmoid(linear(x, w["shared_router"])[:, None]),
+        x.dtype,
+    )
+    return ids, weights, shared

@@ -117,6 +117,12 @@ def inspect_layer(engine, prompt, tokens, options, admission, emit, dest, deadli
             evidence["batches"][str(batch)]["fused_vs_split"] = differences(
                 vals["fused"], vals["split_endpoint"]
             )
+            evidence["batches"][str(batch)]["post_gdn_residual_by_token"] = {
+                str(int(tok)): differences(
+                    vals["post_gdn_residual"][idx], reference["post_gdn_residual"][idx]
+                )
+                for idx, tok in enumerate(sample)
+            }
             atomic_json(dest, evidence)
             if batch == 4:
                 fixed_inputs = [put(np.tile(v, (batch, 1))) for v in fixed]

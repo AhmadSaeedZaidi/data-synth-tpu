@@ -14,6 +14,7 @@ from .experts import expert_parallel
 from .math import (
     choose,
     gdn_chunk,
+    gdn_serial_chunk,
     gdn_step,
     linear,
     ple_step,
@@ -136,15 +137,10 @@ class Engine:
                 attended, cache = gdn_chunk(mixed, w["attn"], cache, active, c)
                 attended = attended.reshape(batch * steps, c.hidden)
             else:
-                # Keep the established recurrence available independently of
-                # layer fusion and expert grouping. Only MoE rows are batched.
-                def attend(state, inputs):
-                    token, mask = inputs
-                    y, state = gdn_step(token, w["attn"], state, mask, c)
-                    return state, y
-
-                cache, attended = jax.lax.scan(attend, cache, (mixed.swapaxes(0, 1), active.T))
-                attended = attended.swapaxes(0, 1).reshape(batch * steps, c.hidden)
+                # Hoist token-independent projections and causal conv1d over
+                # (batch * steps, hidden) while preserving exact serial delta_step.
+                attended, cache = gdn_serial_chunk(mixed, w["attn"], cache, active, c)
+                attended = attended.reshape(batch * steps, c.hidden)
             flat = residual_write(flat, attended, inject, c)
             mixed, inject = residual_read(flat, w["ffn_gr"], c)
             ids, weights, shared = routes_and_shared(mixed, w["mlp"], active.flatten(), c)
