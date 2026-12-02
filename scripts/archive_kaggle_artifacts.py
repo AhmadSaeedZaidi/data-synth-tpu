@@ -106,11 +106,11 @@ def archive(paths, target, *, prune=False, root=ROOT):
     if seen != records.keys():
         raise ValueError("Archive membership mismatch; originals retained")
     result = {
-        "archive": str(target.relative_to(root)),
+        "archive": target.relative_to(root).as_posix(),
         "archive_bytes": target.stat().st_size,
         "sha256": digest(target),
         "verified": True,
-        "original_directories": [str(p.relative_to(root)) for p in selected],
+        "original_directories": [p.relative_to(root).as_posix() for p in selected],
         "logical_file_bytes": sum(r.get("bytes", 0) for r in records.values()),
         "deduplicated_files": sum("duplicate_of" in r for r in records.values()),
         "excluded_regenerable_caches": sorted(CACHES),

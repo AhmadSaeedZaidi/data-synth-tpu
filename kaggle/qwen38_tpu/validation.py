@@ -506,9 +506,10 @@ def validate_long_context(
             raise ValueError("BF16 precision oracle requires Q8 KV and BF16 experts")
         prefix = "bf16_q8_"
     # A8 rounding is discontinuous: a few-micro-ULP float reduction difference
-    # can move an activation by one code. Exact integer dots are checked
-    # separately, and the full-model bound remains far below a wrong policy.
-    tolerance = 0.025 if dtype == jnp.bfloat16 else (1e-4 if expert_compute == "int8_q8" else 4e-5)
+    # across CPU microarchitectures can move an activation by one code (~2.4e-4
+    # logit delta). Exact integer dots are checked separately, and 5e-4 stays
+    # 50x tighter than BF16 and far below a wrong policy.
+    tolerance = 0.025 if dtype == jnp.bfloat16 else (5e-4 if expert_compute == "int8_q8" else 4e-5)
     # Chunked prefill is algebraically identical to the serial scan but
     # re-associates fp32 reductions over 64-token chunks, so the
     # serial cross-check budget is wider than the golden-oracle tolerance; a

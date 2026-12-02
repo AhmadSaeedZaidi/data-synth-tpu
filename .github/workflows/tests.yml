@@ -1,8 +1,61 @@
 name: offline checks
-on: [push, pull_request, workflow_dispatch]
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 permissions:
   contents: read
+
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      jax: ${{ steps.filter.outputs.jax }}
+      torch: ${{ steps.filter.outputs.torch }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: filter
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "jax=true" >> "$GITHUB_OUTPUT"
+            echo "torch=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            BASE="origin/${{ github.base_ref }}"
+          else
+            BASE="${{ github.event.before }}"
+            if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ]; then
+              echo "jax=true" >> "$GITHUB_OUTPUT"
+              echo "torch=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          FILES="$(git diff --name-only "$BASE" HEAD)"
+          echo "Changed files:"
+          echo "$FILES"
+          if echo "$FILES" | grep -Eq '^(kaggle/|scripts/|pyproject\.toml|requirements|\.github/workflows/tests\.yml)'; then
+            echo "jax=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "jax=false" >> "$GITHUB_OUTPUT"
+          fi
+          if echo "$FILES" | grep -Eq '^(kaggle/qwen38_torch/|kaggle/tests/test_qwen38_torch|pyproject\.toml|requirements-torchtpu\.txt|\.github/workflows/tests\.yml)'; then
+            echo "torch=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "torch=false" >> "$GITHUB_OUTPUT"
+          fi
+
   application:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -12,13 +65,17 @@ jobs:
         with:
           python-version: '3.12'
           cache: pip
+          cache-dependency-path: requirements-dev.lock
       - run: python -m pip install -c requirements-dev.lock -e '.[dev,models,hf,beamng]'
       - run: ruff check .
       - run: ruff format --check .
       - run: pytest tests -q
       - run: python scripts/publish_kaggle_notebook.py --check-repo
       - run: python -m build
+
   torch-port-cpu:
+    needs: changes
+    if: needs.changes.outputs.torch == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
@@ -32,9 +89,13 @@ jobs:
         with:
           python-version: '3.12'
           cache: pip
+          cache-dependency-path: pyproject.toml
       - run: python -m pip install --extra-index-url https://download.pytorch.org/whl/cpu -e '.[dev,tpu-test,torch-port]'
       - run: python -m pytest kaggle/tests/test_qwen38_torch.py kaggle/tests/test_qwen38_torch_session.py -q
+
   jax-cpu:
+    needs: changes
+    if: needs.changes.outputs.jax == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -48,5 +109,6 @@ jobs:
         with:
           python-version: '3.12'
           cache: pip
+          cache-dependency-path: pyproject.toml
       - run: python -m pip install -e '.[dev,models,hf,tpu-test]'
-      - run: pytest kaggle/tests -q
+      - run: pytest kaggle/tests --ignore=kaggle/tests/test_qwen38_torch.py --ignore=kaggle/tests/test_qwen38_torch_session.py -q
