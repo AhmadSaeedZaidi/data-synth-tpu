@@ -107,3 +107,56 @@ def test_wait_for_remote_never_accepts_an_unacknowledged_record(monkeypatch):
     monkeypatch.setattr(tracking_check.time, "sleep", lambda _: None)
     with pytest.raises(tracking_check.TrackingCheckError, match="not acknowledged"):
         tracking_check.wait_for_remote(lambda: [], bool, timeout=2)
+
+
+@pytest.mark.parametrize("heartbeat_visible", [True, False])
+def test_qwen_startup_observes_weave_even_when_wandb_heartbeat_is_missing(
+    tmp_path, monkeypatch, heartbeat_visible
+):
+    from contextlib import nullcontext
+
+    from glm53_offload import tracing
+
+    logged = {}
+
+    def log(metrics, *, commit):
+        assert commit
+        logged.update(metrics)
+
+    def wait(read, predicate, timeout):
+        value = read()
+        if not predicate(value):
+            raise tracking_check.TrackingCheckError("record missing")
+        return value
+
+    monkeypatch.setattr(tracking_check, "wait_for_remote", wait)
+    monkeypatch.setattr(
+        tracking_check,
+        "read_wandb_summary",
+        lambda *args: {"summary": logged if heartbeat_visible else {}},
+    )
+    client = SimpleNamespace(entity="owner", flush=lambda: None)
+    root = SimpleNamespace(trace_id="test-trace")
+    monkeypatch.setattr(tracing, "configure", lambda *args: None)
+    monkeypatch.setattr(tracing, "finish", lambda *args: None)
+    monkeypatch.setattr(tracing, "_client", client)
+    monkeypatch.setattr(tracing, "_root", root)
+    monkeypatch.setattr(tracing, "span", lambda *args: nullcontext())
+    monkeypatch.setattr(
+        tracking_check,
+        "read_weave_calls",
+        lambda *args: [{"op_name": "qwen38.tracking_ready", "ended_at": None}],
+    )
+    config = {
+        "wandb_project": "project",
+        "wandb_entity": "owner",
+        "weave_enabled": True,
+        "trace_prefix": "qwen38",
+    }
+    run = SimpleNamespace(id="test-run", url="https://wandb.ai/test", log=log)
+    monitor = SimpleNamespace(state={"mode": "online"}, run=run)
+    proof = tracking_check.check_live_tracking(monitor, config, tmp_path)
+    assert isinstance(logged["tracking/startup_heartbeat"], int)
+    assert proof["weave"]["status"] == "PASS" and proof["weave"]["trace_id"] == "test-trace"
+    assert proof["wandb"]["status"] == ("PASS" if heartbeat_visible else "UNVERIFIED")
+    assert proof["status"] == ("PASS" if heartbeat_visible else "DEGRADED")

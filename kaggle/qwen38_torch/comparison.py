@@ -98,6 +98,7 @@ def jax_backend(case, inputs, cpu):
     import jax.numpy as jnp
     from qwen38_tpu.attention_cache import read_quantized
     from qwen38_tpu.config import ModelConfig
+    from qwen38_tpu.precision import compute_cast
     from qwen38_tpu.quant import dequantize_rows
 
     devices = jax.devices()
@@ -107,7 +108,9 @@ def jax_backend(case, inputs, cpu):
     if case["kind"] == "projection":
 
         def fn(x, raw):
-            w = dequantize_rows(raw, case["qtype"], case["width"], backend="jax", dtype=x.dtype)
+            w = compute_cast(
+                dequantize_rows(raw, case["qtype"], case["width"], backend="jax"), x.dtype
+            )
             return jnp.matmul(x, w.T, preferred_element_type=jnp.float32)
     else:
         c = ModelConfig(
@@ -135,7 +138,7 @@ def torch_backend(case, inputs, cpu, method):
     import torch
 
     from .ops import decode_rows, matmul_f32, read_cache
-    from .runtime import configure_tpu
+    from .runtime import configure_tpu, synchronize
 
     info = dict(device="cpu", torch=torch.__version__)
     if not cpu:
@@ -170,13 +173,40 @@ def torch_backend(case, inputs, cpu, method):
             return read_cache(codes, scales, indices, case["heads"], case["width"])
 
     if method != "torch_eager":
+        torch.compiler.reset()
         fn = torch.compile(fn, backend="eager" if cpu else "tpu", fullgraph=True, dynamic=False)
 
-    def sync(value):
-        if not cpu:
-            torch.tpu.synchronize()
+    return fn, tuple(arguments), synchronize, lambda a: a.detach().float().cpu().numpy(), info
 
-    return fn, tuple(arguments), sync, lambda a: a.detach().float().cpu().numpy(), info
+
+def jax_projection_controls(case, arguments, reference):
+    """Compare a plain cast, an explicit rounded cast and a predecoded dot."""
+    import jax
+    import jax.numpy as jnp
+    from packed_q6.reference import bf16_round, decode_reference
+    from qwen38_tpu.quant import dequantize_rows
+
+    x, raw = arguments
+    width = case["width"]
+
+    @jax.jit
+    def default_cast(x, raw):
+        w = dequantize_rows(raw, "Q6_K", width, backend="jax", dtype=x.dtype)
+        return jnp.matmul(x, w.T, preferred_element_type=jnp.float32)
+
+    @jax.jit
+    def dot_only(x, w):
+        return jnp.matmul(x, w.T, preferred_element_type=jnp.float32)
+
+    weights = bf16_round(decode_reference(np.asarray(raw), width)).astype(np.asarray(x).dtype)
+    controls = dict(default_cast=default_cast(x, raw), predecoded_weights=dot_only(x, weights))
+    return {
+        name: dict(
+            max_error=float(np.max(np.abs(np.asarray(value) - reference))),
+            matches_reference=bool(np.allclose(value, reference, atol=2e-5, rtol=2e-4)),
+        )
+        for name, value in controls.items()
+    }
 
 
 def run(args):
@@ -209,19 +239,22 @@ def run(args):
                 actual = host(output)
                 if actual.shape != reference.shape or not np.isfinite(actual).all():
                     raise ValueError("Wrong shape or nonfinite output")
-                if case["kind"] == "cache":
-                    np.testing.assert_array_equal(actual, reference)
-                else:
-                    np.testing.assert_allclose(actual, reference, atol=2e-5, rtol=2e-4)
+                correct = (
+                    np.array_equal(actual, reference)
+                    if case["kind"] == "cache"
+                    else np.allclose(actual, reference, atol=2e-5, rtol=2e-4)
+                )
                 row = dict(
                     **case,
-                    correctness="PASS",
+                    correctness="PASS" if correct else "FAIL",
                     max_error=float(np.max(np.abs(actual - reference))),
                     input_sha256=hashlib.sha256(
                         b"".join(np.ascontiguousarray(a).tobytes() for a in inputs)
                     ).hexdigest(),
                 )
-                if not args.correctness_only:
+                if args.method == "jax" and case.get("qtype") == "Q6_K" and batch in (1, 4):
+                    row["projection_controls"] = jax_projection_controls(case, arguments, reference)
+                if correct and not args.correctness_only:
                     timing = sample(fn, arguments, sync, args.repeats)
                     row["compile_and_first_execute_seconds"] = compile_and_first
                     row.update(timing)
@@ -256,7 +289,9 @@ def run(args):
                             row["profile"] = dict(status="ERROR", error_type=type(error).__name__)
                 report["cases"].append(row)
                 save(args.output, report)
-        report["status"] = "passed"
+        report["status"] = (
+            "passed" if all(c["correctness"] == "PASS" for c in report["cases"]) else "failed"
+        )
     except Exception as error:
         report.update(status="ERROR", error_type=type(error).__name__, error=str(error)[:2000])
     save(args.output, report)

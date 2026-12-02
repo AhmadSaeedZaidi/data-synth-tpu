@@ -19,7 +19,12 @@ def run_investigation(config, directory, monitor, *, remaining_seconds):
     out = directory / "torchtpu"
     out.mkdir(exist_ok=True)
     destination = directory / "torchtpu-comparison.json"
-    budget = min(2700, int(remaining_seconds) - 4 * 3600 - 110)
+    after_model = config.get("torch_after_model", False)
+    budget = (
+        min(28 * 60, int(remaining_seconds) - 720)
+        if after_model
+        else min(2700, int(remaining_seconds) - 4 * 3600 - 110)
+    )
     report = dict(
         status="running",
         production_enabled=False,
@@ -95,72 +100,94 @@ subprocess.run([str(python),'-m','pip','install','--disable-pip-version-check','
         ],
         930,
     )
-    if setup.get("status") == "passed":
-        for method in ("builtin_x6", "explicit_x6"):
-            task(
-                "precision-" + method,
-                [
+    if after_model:
+        if setup.get("status") == "passed":
+            for batch, component in ((4, "read"), (4, "codes"), (1, "read"), (2, "read")):
+                name = f"gather-{component}-b{batch}"
+                command = [
                     str(python),
+                    str(runtime / "experiments/reproduce_torchtpu_cache_gather.py"),
+                    "--device",
+                    "tpu",
+                    "--batch",
+                    str(batch),
+                    "--component",
+                    component,
+                    "--output",
+                    str(out / f"{name}.json"),
+                ]
+                if component == "read":
+                    command.append("--include-hybrid")
+                if batch == 4:
+                    command.extend(["--profile-dir", str(out / "gather-profiles")])
+                task(name, command, 300)
+    else:
+        if setup.get("status") == "passed":
+            for method in ("builtin_x6", "explicit_x6"):
+                task(
+                    "precision-" + method,
+                    [
+                        str(python),
+                        "-m",
+                        "qwen38_torch.precision_check",
+                        "--method",
+                        method,
+                        "--output",
+                        str(out / f"precision-{method}.json"),
+                    ],
+                    240,
+                )
+        # Baseline JAX still runs even if candidate installation is unavailable.
+        for method in ("jax", "torch_eager", "torch_compile", "hybrid"):
+            if method != "jax" and setup.get("status") != "passed":
+                report["tasks"][method] = dict(status="skipped", reason="candidate_install_failed")
+                continue
+            interpreter = sys.executable if method == "jax" else str(python)
+            task(
+                method,
+                [
+                    interpreter,
                     "-m",
-                    "qwen38_torch.precision_check",
+                    "qwen38_torch.comparison",
                     "--method",
                     method,
                     "--output",
-                    str(out / f"precision-{method}.json"),
+                    str(out / f"{method}.json"),
+                    "--capture-trace",
                 ],
                 240,
             )
-    # Baseline JAX still runs even if candidate installation is unavailable.
-    for method in ("jax", "torch_eager", "torch_compile", "hybrid"):
-        if method != "jax" and setup.get("status") != "passed":
-            report["tasks"][method] = dict(status="skipped", reason="candidate_install_failed")
-            continue
-        interpreter = sys.executable if method == "jax" else str(python)
-        task(
-            method,
-            [
-                interpreter,
-                "-m",
-                "qwen38_torch.comparison",
-                "--method",
-                method,
-                "--output",
-                str(out / f"{method}.json"),
-                "--capture-trace",
-            ],
-            240,
-        )
-    if setup.get("status") == "passed":
-        task(
-            "vision",
-            [
-                str(python),
-                "-m",
-                "qwen38_torch.vision_check",
-                "--device",
-                "tpu",
-                "--output",
-                str(out / "vision.json"),
-            ],
-            180,
-        )
-        for tp in (1, 2):
-            name = f"ep{8 // tp}-tp{tp}"
+        if setup.get("status") == "passed":
             task(
-                name,
+                "vision",
                 [
                     str(python),
                     "-m",
-                    "qwen38_torch.distributed_check",
+                    "qwen38_torch.vision_check",
                     "--device",
                     "tpu",
-                    "--tp",
-                    str(tp),
                     "--output",
-                    str(out / f"{name}.json"),
+                    str(out / "vision.json"),
                 ],
-                240,
+                180,
             )
+            for tp in (1, 2):
+                name = f"ep{8 // tp}-tp{tp}"
+                task(
+                    name,
+                    [
+                        str(python),
+                        "-m",
+                        "qwen38_torch.distributed_check",
+                        "--device",
+                        "tpu",
+                        "--tp",
+                        str(tp),
+                        "--output",
+                        str(out / f"{name}.json"),
+                    ],
+                    240,
+                )
     report.update(
         status="passed"
         if report["tasks"] and all(v.get("status") == "passed" for v in report["tasks"].values())

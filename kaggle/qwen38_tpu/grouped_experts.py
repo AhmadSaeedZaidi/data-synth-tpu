@@ -29,6 +29,7 @@ def grouped_expert_parallel(
     intermediate,
     compute="bf16",
     row_tile=128,
+    explicit_q6=False,
     group_size=4,
 ):
     if compute not in {"bf16", "int8_q8"}:
@@ -79,6 +80,8 @@ def grouped_expert_parallel(
                 raw = packed.reshape(group_size, out, width // block, size)
                 if compute == "int8_q8" and qtype == "Q8_0":
                     return raw
+                if explicit_q6 and qtype == "Q6_K":
+                    return compute_cast(dequantize_rows(raw, qtype, width, backend="jax"), x.dtype)
                 return dequantize_rows(raw, qtype, width, backend="jax", dtype=x.dtype)
 
             with jax.named_scope("unpack_expert_weights"):

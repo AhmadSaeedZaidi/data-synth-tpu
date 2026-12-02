@@ -1,0 +1,718 @@
+{
+  "experiment": "v18 single-chip quantized KV read on Kaggle TPU v5e",
+  "method": "two untimed warm calls after initial correctness, followed by eleven synchronized wall-time samples in ms",
+  "source_comparison_sha256": "fe377c61d1c26af80da2644115b49f316871064fc5384d0fe0a74bdd4e0668b8",
+  "environment": {
+    "jax": {
+      "device": "TPU v5 lite",
+      "jax": "0.11.2",
+      "jaxlib": "0.11.2",
+      "libtpu": "0.0.48.1"
+    },
+    "torch_compile": {
+      "torch": "2.12.0+cpu",
+      "torch_tpu": "0.3.0",
+      "libtpu": "0.0.50",
+      "precision": "highest",
+      "allow_excess_precision": false,
+      "device": "tpu"
+    },
+    "hybrid": {
+      "torch": "2.12.0+cpu",
+      "torch_tpu": "0.3.0",
+      "libtpu": "0.0.50",
+      "precision": "highest",
+      "allow_excess_precision": false,
+      "device": "tpu"
+    }
+  },
+  "cache_cases": [
+    {
+      "batch": 1,
+      "capacity": 16384,
+      "selected": 2051,
+      "kv_heads": 2,
+      "head_width": 256,
+      "scale_group": 32,
+      "input_sha256": "d19f6e213a3106b5722342160c0b06ee6407c1e5a7ace033ac2c3061c4207992",
+      "methods": {
+        "jax": {
+          "correctness": "PASS",
+          "max_error": 0.0,
+          "latency_ms": {
+            "median": 0.8343700000068566,
+            "samples": [
+              0.8667199999763397,
+              0.8617299999968964,
+              0.858510000057322,
+              0.8555499999829408,
+              0.8430799999814553,
+              0.8343700000068566,
+              0.8277800000087154,
+              0.8130299999038471,
+              0.8169699999598379,
+              0.8221299999604526,
+              0.8144700000229932
+            ]
+          },
+          "compile_and_first_execute_seconds": 0.3842370759999767
+        },
+        "torch_compile": {
+          "correctness": "PASS",
+          "max_error": 0.0,
+          "latency_ms": {
+            "median": 13.030307999997603,
+            "samples": [
+              13.014429000008931,
+              12.953446999972584,
+              12.98857799997677,
+              13.093149000042104,
+              13.106278999998722,
+              13.077608000003238,
+              12.985837999963223,
+              12.911388000020452,
+              13.030307999997603,
+              13.21550800003024,
+              13.07158800000252
+            ]
+          },
+          "compile_and_first_execute_seconds": 0.5269652420000739
+        },
+        "hybrid": {
+          "correctness": "PASS",
+          "max_error": 0.0,
+          "latency_ms": {
+            "median": 0.998610000010558,
+            "samples": [
+              1.0746599999720274,
+              1.0701399999106798,
+              1.1817189999874245,
+              1.6078800000514093,
+              1.0814500000151384,
+              0.998489999915364,
+              0.9850500000538887,
+              0.998610000010558,
+              0.9854999999561187,
+              0.9737600000789826,
+              0.9468790000255467
+            ]
+          },
+          "compile_and_first_execute_seconds": 0.48370935800005554
+        }
+      }
+    },
+    {
+      "batch": 2,
+      "capacity": 16384,
+      "selected": 2051,
+      "kv_heads": 2,
+      "head_width": 256,
+      "scale_group": 32,
+      "input_sha256": "f16021ac326dde8ec61f69f5e294da24a14c1da9054103c8788a146a2326121d",
+      "methods": {
+        "jax": {
+          "correctness": "PASS",
+          "max_error": 0.0,
+          "latency_ms": {
+            "median": 1.1104200000318087,
+            "samples": [
+              1.145370000017465,
+              1.1230099999011145,
+              1.103420000049482,
+              1.1104200000318087,
+              1.1091000000078566,
+              1.137689999950453,
+              1.1374700000033044,
+              1.123979999988478,
+              1.085450999994464,
+              1.079699999991135,
+              1.0823690000734132
+            ]
+          },
+          "compile_and_first_execute_seconds": 0.7309200109999665
+        },
+        "torch_compile": {
+          "correctness": "PASS",
+          "max_error": 0.0,
+          "latency_ms": {
+            "median": 29.68175799992423,
+            "samples": [
+              29.674314999965645,
+              29.820025999924837,
+              29.879476000019167,
+              29.624015000081272,
+              29.63136599998961,
+              29.644684999993842,
+              29.68175799992423,
+              29.757914000015262,
+              29.671884999970644,
+              29.779265999991367,
+              29.768246000003273
+            ]
+          },
+          "compile_and_first_execute_seconds": 0.5300696919999837
+        },
+        "hybrid": {
+          "correctness": "PASS",
+          "max_error": 0.0,
+          "latency_ms": {
+            "median": 1.3275989999783633,
+            "samples": [
+              1.408429999969485,
+              1.4472990000058417,
+              1.3872690000198418,
+              1.761510000051203,
+              1.3314300000502044,
+              1.2844899999890913,
+              1.3275989999783633,
+              1.2476800000058574,
+              1.2551600000278995,
+              1.2702100000296923,
+              1.2456900000188398
+            ]
+          },
+          "compile_and_first_execute_seconds": 0.8178893150000022
+        }
+      }
+    },
+    {
+      "batch": 4,
+      "capacity": 16384,
+      "selected": 2051,
+      "kv_heads": 2,
+      "head_width": 256,
+      "scale_group": 32,
+      "input_sha256": "79e428730c8055fbbc703128f3b7d09b74e3f7552aa8030e2d73dd28d09fa0ab",
+      "methods": {
+        "jax": {
+          "correctness": "PASS",
+          "max_error": 0.0,
+          "latency_ms": {
+            "median": 1.972569000031399,
+            "samples": [
+              2.0177300000341347,
+              2.0024699999794393,
+              2.1345190000374714,
+              1.9917900000336886,
+              1.9550600000002305,
+              1.972569000031399,
+              1.9930490000206191,
+              1.9566299999951298,
+              1.9702199999755976,
+              1.9230689999858441,
+              1.9068899999865607
+            ]
+          },
+          "compile_and_first_execute_seconds": 1.6204050000000052
+        },
+        "torch_compile": {
+          "correctness": "PASS",
+          "max_error": 0.0,
+          "latency_ms": {
+            "median": 58.32031099998858,
+            "samples": [
+              58.199091000005865,
+              58.04711200005386,
+              58.32031099998858,
+              58.2167009999921,
+              58.72379200002342,
+              58.32588099997338,
+              58.44630199999301,
+              58.49842099996749,
+              58.45739199992295,
+              58.30731999992622,
+              58.31207200003519
+            ]
+          },
+          "compile_and_first_execute_seconds": 0.7666971270000431
+        },
+        "hybrid": {
+          "correctness": "PASS",
+          "max_error": 0.0,
+          "latency_ms": {
+            "median": 2.218770000013137,
+            "samples": [
+              2.2475890000350773,
+              2.3045299999466806,
+              2.23946000005526,
+              2.190559000041503,
+              2.2156090000180484,
+              2.386409999985517,
+              2.2187399999893387,
+              2.19271999992543,
+              2.1787700000004406,
+              2.294350000056511,
+              2.218770000013137
+            ]
+          },
+          "compile_and_first_execute_seconds": 1.538468001999945
+        }
+      }
+    },
+    {
+      "batch": 8,
+      "capacity": 16384,
+      "selected": 2051,
+      "kv_heads": 2,
+      "head_width": 256,
+      "scale_group": 32,
+      "input_sha256": "3856422b6f3539381843cb452ec2f89043bf6d3cf2df68f44d58b39936746f0b",
+      "methods": {
+        "jax": {
+          "correctness": "PASS",
+          "max_error": 0.0,
+          "latency_ms": {
+            "median": 3.744238999956906,
+            "samples": [
+              4.040209999971012,
+              3.744238999956906,
+              3.7929000000076485,
+              3.8742189999538823,
+              4.247688999953425,
+              3.8057490000937833,
+              3.7298089999922013,
+              3.719269999919561,
+              3.6673590000191325,
+              3.692040000032648,
+              3.71764900000926
+            ]
+          },
+          "compile_and_first_execute_seconds": 3.0927165529999456
+        },
+        "torch_compile": {
+          "correctness": "PASS",
+          "max_error": 0.0,
+          "latency_ms": {
+            "median": 115.89192200005982,
+            "samples": [
+              115.98342199999934,
+              115.86323199992421,
+              115.86224300003778,
+              115.9885030000396,
+              115.96200300004966,
+              115.71813300008671,
+              115.80440299997008,
+              115.80773299999692,
+              115.89192200005982,
+              115.9349030000385,
+              116.02162299993779
+            ]
+          },
+          "compile_and_first_execute_seconds": 0.63142678600002
+        },
+        "hybrid": {
+          "correctness": "PASS",
+          "max_error": 0.0,
+          "latency_ms": {
+            "median": 4.29338000003554,
+            "samples": [
+              4.2941689999906885,
+              4.34414000005745,
+              4.241148999994948,
+              4.233999000007316,
+              4.284209000047667,
+              4.304938999894148,
+              4.29338000003554,
+              4.296599000099377,
+              4.393950000007862,
+              4.222419000029731,
+              4.272320000040963
+            ]
+          },
+          "compile_and_first_execute_seconds": 0.5186863930000527
+        }
+      }
+    }
+  ],
+  "b4_profile": {
+    "jax": {
+      "modules": 5,
+      "median_module_ms": 1.62914,
+      "longest_repeated_op": "%gather_fusion.1 = bf16[131264]{0:T(1024)(128)(2,1)S(1)} fusion(bf16[64,16384]{1,0:T(8,128)(2,1)S(1)} %custom-call.4, s32[131264]{0:T(1024)S(1)} %reshape.39), kind=kCustom, calls=%fused_computation.1",
+      "median_of_five_longest_op_ms": 1.32985375
+    },
+    "torch_compile": {
+      "modules": 5,
+      "median_module_ms": 57.361675078,
+      "longest_repeated_op": "%gather_fusion = s8[4200448]{0:T(1024)(128)(4,1)S(1)} fusion(s8[4,16384,512]{2,1,0:T(32,128)(4,1)S(1)} %copy-done, s32[4200448]{0:T(1024)S(1)} %reshape.13), kind=kCustom, calls=%fused_computation",
+      "median_of_five_longest_op_ms": 55.7654575
+    },
+    "hybrid": {
+      "modules": 5,
+      "median_module_ms": 1.70119375,
+      "longest_repeated_op": "%gather_fusion.1 = bf16[131264]{0:T(1024)(128)(2,1)S(1)} fusion(bf16[64,16384]{1,0:T(8,128)(2,1)} %Arg_1.1, s32[131264]{0:T(1024)S(1)} %reshape.20), kind=kCustom, calls=%fused_computation.1",
+      "median_of_five_longest_op_ms": 1.494724922
+    }
+  },
+  "standalone_candidate_cpu": [
+    {
+      "torch": "2.12.0+cpu",
+      "device": "cpu",
+      "component": "read",
+      "batch": 1,
+      "capacity": 16384,
+      "selected": 2051,
+      "width": 512,
+      "input_sha256": "39e4084637559bf2c2a4e79fcfb24e1b9e0315e0d133320378b7a0b78c73608b",
+      "variants": {
+        "expanded_i64": {
+          "aten_index_shape": [
+            1,
+            2051,
+            512
+          ],
+          "aten_index_dtype": "torch.int64",
+          "correct": true
+        },
+        "row_i64": {
+          "aten_index_shape": [
+            2051
+          ],
+          "aten_index_dtype": "torch.int64",
+          "correct": true
+        },
+        "row_i32": {
+          "aten_index_shape": [
+            2051
+          ],
+          "aten_index_dtype": "torch.int32",
+          "correct": true
+        }
+      }
+    },
+    {
+      "torch": "2.12.0+cpu",
+      "device": "cpu",
+      "component": "read",
+      "batch": 2,
+      "capacity": 16384,
+      "selected": 2051,
+      "width": 512,
+      "input_sha256": "92e96e6ad1c3103bd06e08f589283596be72059041e2f2c38f6ddd596c29b93d",
+      "variants": {
+        "expanded_i64": {
+          "aten_index_shape": [
+            2,
+            2051,
+            512
+          ],
+          "aten_index_dtype": "torch.int64",
+          "correct": true
+        },
+        "row_i64": {
+          "aten_index_shape": [
+            4102
+          ],
+          "aten_index_dtype": "torch.int64",
+          "correct": true
+        },
+        "row_i32": {
+          "aten_index_shape": [
+            4102
+          ],
+          "aten_index_dtype": "torch.int32",
+          "correct": true
+        }
+      }
+    },
+    {
+      "torch": "2.12.0+cpu",
+      "device": "cpu",
+      "component": "read",
+      "batch": 4,
+      "capacity": 16384,
+      "selected": 2051,
+      "width": 512,
+      "input_sha256": "db73bfe6b18e50ce5912368156863c522dab7c15376b316d545364b5b207ccd2",
+      "variants": {
+        "expanded_i64": {
+          "aten_index_shape": [
+            4,
+            2051,
+            512
+          ],
+          "aten_index_dtype": "torch.int64",
+          "correct": true
+        },
+        "row_i64": {
+          "aten_index_shape": [
+            8204
+          ],
+          "aten_index_dtype": "torch.int64",
+          "correct": true
+        },
+        "row_i32": {
+          "aten_index_shape": [
+            8204
+          ],
+          "aten_index_dtype": "torch.int32",
+          "correct": true
+        }
+      }
+    },
+    {
+      "torch": "2.12.0+cpu",
+      "device": "cpu",
+      "component": "read",
+      "batch": 8,
+      "capacity": 16384,
+      "selected": 2051,
+      "width": 512,
+      "input_sha256": "cef48c084f8d7006295fd89813cd06a83d1b6afe6544a4e45bc42c4b6501ccba",
+      "variants": {
+        "expanded_i64": {
+          "aten_index_shape": [
+            8,
+            2051,
+            512
+          ],
+          "aten_index_dtype": "torch.int64",
+          "correct": true
+        },
+        "row_i64": {
+          "aten_index_shape": [
+            16408
+          ],
+          "aten_index_dtype": "torch.int64",
+          "correct": true
+        },
+        "row_i32": {
+          "aten_index_shape": [
+            16408
+          ],
+          "aten_index_dtype": "torch.int32",
+          "correct": true
+        }
+      }
+    },
+    {
+      "torch": "2.12.0+cpu",
+      "device": "cpu",
+      "component": "codes",
+      "batch": 4,
+      "capacity": 16384,
+      "selected": 2051,
+      "width": 512,
+      "input_sha256": "db73bfe6b18e50ce5912368156863c522dab7c15376b316d545364b5b207ccd2",
+      "variants": {
+        "expanded_i64": {
+          "aten_index_shape": [
+            4,
+            2051,
+            512
+          ],
+          "aten_index_dtype": "torch.int64",
+          "correct": true
+        },
+        "row_i64": {
+          "aten_index_shape": [
+            8204
+          ],
+          "aten_index_dtype": "torch.int64",
+          "correct": true
+        },
+        "row_i32": {
+          "aten_index_shape": [
+            8204
+          ],
+          "aten_index_dtype": "torch.int32",
+          "correct": true
+        }
+      }
+    }
+  ],
+  "precision_controls": {
+    "precision-builtin_x6": {
+      "tolerance": {
+        "atol": 1e-05,
+        "rtol": 1e-05
+      },
+      "cases": [
+        {
+          "name": "router-b1",
+          "input_sha256": "b504753a90495bb094d14575a07b3a527ea5f321b8affe15dd8de8de4af34254",
+          "max_absolute_error": 2.2070962718556686e-07,
+          "relative_l2_error": 1.2450336241257694e-07,
+          "correctness": "PASS",
+          "median_ms": 0.4494099999874379
+        },
+        {
+          "name": "state-read-b1",
+          "input_sha256": "a084f99d1fa95da75baef9d079dbdb440fd034f2432ca6af13139574bb44fe3c",
+          "max_absolute_error": 5.1301289771821246e-08,
+          "relative_l2_error": 9.183506173851969e-08,
+          "correctness": "PASS",
+          "median_ms": 0.4164100000139115
+        },
+        {
+          "name": "router-b2",
+          "input_sha256": "1e85fda1a54aa234b3ac78d99bd95f814597faba4cef224206f9336152f947bf",
+          "max_absolute_error": 2.385622421829936e-07,
+          "relative_l2_error": 1.094255301862096e-07,
+          "correctness": "PASS",
+          "median_ms": 0.5202699999813376
+        },
+        {
+          "name": "state-read-b2",
+          "input_sha256": "9904a60b936beeb898593fd189298ab6947ddcf5be4f82712ced3aa574f9caec",
+          "max_absolute_error": 5.435614625071139e-08,
+          "relative_l2_error": 9.319445128164423e-08,
+          "correctness": "PASS",
+          "median_ms": 0.433540000017274
+        },
+        {
+          "name": "router-b4",
+          "input_sha256": "58e924cb581b078ce948650292967ea8e52b84407ec147c0327763cc4ca0510a",
+          "max_absolute_error": 3.49524641229948e-07,
+          "relative_l2_error": 1.0737686299996505e-07,
+          "correctness": "PASS",
+          "median_ms": 0.4614789999664026
+        },
+        {
+          "name": "state-read-b4",
+          "input_sha256": "4a334d0a8be3e3d6860700fa590ca60def99a4c215bf3b2c753fd21c55a293fc",
+          "max_absolute_error": 5.097571886825136e-08,
+          "relative_l2_error": 9.31454305220877e-08,
+          "correctness": "PASS",
+          "median_ms": 0.4600689999847418
+        },
+        {
+          "name": "router-b8",
+          "input_sha256": "133c8d18d49749aad9bfd3d78eb72ad8d103da23e2c9e5d7cb21e059f69b98d4",
+          "max_absolute_error": 2.780605794505675e-07,
+          "relative_l2_error": 1.064640789162907e-07,
+          "correctness": "PASS",
+          "median_ms": 0.47420999999303604
+        },
+        {
+          "name": "state-read-b8",
+          "input_sha256": "1b6ebf09af87c982b74277ec6df83d62136a3acbf472ea317f18540fb306eb2e",
+          "max_absolute_error": 5.396204744156918e-08,
+          "relative_l2_error": 9.234255907690716e-08,
+          "correctness": "PASS",
+          "median_ms": 0.49992999998949017
+        },
+        {
+          "name": "cancellation",
+          "input_sha256": "e2a0ebc656da8da7223d3ad089a880cc62b9774ce979433726493c61f638c964",
+          "max_absolute_error": 4.4603693599709615e-08,
+          "relative_l2_error": 0.009864705933568056,
+          "correctness": "PASS",
+          "median_ms": 0.42374000003064793
+        },
+        {
+          "name": "mixed-exponents",
+          "input_sha256": "eb6cfdd22d4b476ecd61519761a1a44b21a008123c2f9d8cbe1d3bedf18707c2",
+          "max_absolute_error": 3.892957484152859e-08,
+          "relative_l2_error": 8.93803006163304e-08,
+          "correctness": "PASS",
+          "median_ms": 0.4363900000043941
+        },
+        {
+          "name": "gdn-forward-rollout",
+          "input_sha256": "17c4f4edbb7c0713d18bb6c0eb904a7129f6205c0df74ddd5c3404a1e0340add",
+          "max_state_absolute_error": 1.690561250711209e-08,
+          "max_output_absolute_error": 8.647987638499277e-10,
+          "correctness": "PASS",
+          "median_ms": 0.7312000000183616
+        }
+      ]
+    },
+    "precision-explicit_x6": {
+      "tolerance": {
+        "atol": 1e-05,
+        "rtol": 1e-05
+      },
+      "cases": [
+        {
+          "name": "router-b1",
+          "input_sha256": "b504753a90495bb094d14575a07b3a527ea5f321b8affe15dd8de8de4af34254",
+          "max_absolute_error": 1.5073619641370328e-07,
+          "relative_l2_error": 7.957472699831137e-08,
+          "correctness": "PASS",
+          "median_ms": 0.49236999996082886
+        },
+        {
+          "name": "state-read-b1",
+          "input_sha256": "a084f99d1fa95da75baef9d079dbdb440fd034f2432ca6af13139574bb44fe3c",
+          "max_absolute_error": 3.751222010794919e-08,
+          "relative_l2_error": 5.5157873494164745e-08,
+          "correctness": "PASS",
+          "median_ms": 0.5293089999440781
+        },
+        {
+          "name": "router-b2",
+          "input_sha256": "1e85fda1a54aa234b3ac78d99bd95f814597faba4cef224206f9336152f947bf",
+          "max_absolute_error": 2.7171177374718525e-07,
+          "relative_l2_error": 1.0559108071819065e-07,
+          "correctness": "PASS",
+          "median_ms": 0.5343200000424986
+        },
+        {
+          "name": "state-read-b2",
+          "input_sha256": "9904a60b936beeb898593fd189298ab6947ddcf5be4f82712ced3aa574f9caec",
+          "max_absolute_error": 3.606704590541909e-08,
+          "relative_l2_error": 5.579992734842741e-08,
+          "correctness": "PASS",
+          "median_ms": 0.5494200000839555
+        },
+        {
+          "name": "router-b4",
+          "input_sha256": "58e924cb581b078ce948650292967ea8e52b84407ec147c0327763cc4ca0510a",
+          "max_absolute_error": 2.732295095730919e-07,
+          "relative_l2_error": 1.0679219580659889e-07,
+          "correctness": "PASS",
+          "median_ms": 0.5300590000842931
+        },
+        {
+          "name": "state-read-b4",
+          "input_sha256": "4a334d0a8be3e3d6860700fa590ca60def99a4c215bf3b2c753fd21c55a293fc",
+          "max_absolute_error": 4.4294806267330955e-08,
+          "relative_l2_error": 5.583551671565932e-08,
+          "correctness": "PASS",
+          "median_ms": 0.5665800000542731
+        },
+        {
+          "name": "router-b8",
+          "input_sha256": "133c8d18d49749aad9bfd3d78eb72ad8d103da23e2c9e5d7cb21e059f69b98d4",
+          "max_absolute_error": 3.126159737742995e-07,
+          "relative_l2_error": 1.0439914090259888e-07,
+          "correctness": "PASS",
+          "median_ms": 0.5659500000092521
+        },
+        {
+          "name": "state-read-b8",
+          "input_sha256": "1b6ebf09af87c982b74277ec6df83d62136a3acbf472ea317f18540fb306eb2e",
+          "max_absolute_error": 4.823188470837181e-08,
+          "relative_l2_error": 5.5534005138343e-08,
+          "correctness": "PASS",
+          "median_ms": 0.6356589999541029
+        },
+        {
+          "name": "cancellation",
+          "input_sha256": "e2a0ebc656da8da7223d3ad089a880cc62b9774ce979433726493c61f638c964",
+          "max_absolute_error": 7.38254452292697e-08,
+          "relative_l2_error": 0.011267390717953117,
+          "correctness": "PASS",
+          "median_ms": 0.5137290000902794
+        },
+        {
+          "name": "mixed-exponents",
+          "input_sha256": "eb6cfdd22d4b476ecd61519761a1a44b21a008123c2f9d8cbe1d3bedf18707c2",
+          "max_absolute_error": 2.3107942448419294e-08,
+          "relative_l2_error": 6.880110579860026e-08,
+          "correctness": "PASS",
+          "median_ms": 0.5276900000126261
+        },
+        {
+          "name": "gdn-forward-rollout",
+          "input_sha256": "17c4f4edbb7c0713d18bb6c0eb904a7129f6205c0df74ddd5c3404a1e0340add",
+          "max_state_absolute_error": 1.690561250711209e-08,
+          "max_output_absolute_error": 8.633394329299326e-10,
+          "correctness": "PASS",
+          "median_ms": 0.851989999887337
+        }
+      ]
+    }
+  }
+}

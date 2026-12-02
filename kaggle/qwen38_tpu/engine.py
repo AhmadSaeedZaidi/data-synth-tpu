@@ -443,10 +443,13 @@ class Engine:
         # Replacing it preserves the positions used by asynchronous attention.
         self.lengths = self.lengths + active.astype(np.int32)
 
-    def logits(self):
-        return self.final(self.state["hidden"], self.final_weights, self.head)
+    def logits(self, *, row=None):
+        hidden = self.state["hidden"]
+        if row is not None:
+            hidden = hidden[row : row + 1]
+        return self.final(hidden, self.final_weights, self.head)
 
-    def forward_chunk(self, embedding, features, positions, active):
+    def forward_chunk(self, embedding, features, positions, active, *, observe_layer=None):
         """Layer-wise prompt chunking reuses each expert across B * T requests."""
         if self.state is None:
             raise RuntimeError("reset(batch) is required")
@@ -484,17 +487,30 @@ class Engine:
             if i == c.ple_layer:
                 x, self.state["ple"] = self.chunk_ple(x, feature, w["ple"], self.state["ple"], mask)
             if self.fuse_layers:
-                x, self.state["layers"][i] = self.prefill_layers[i](
-                    x, w, self.state["layers"][i], lengths, pos, mask, packed
+                profile = getattr(self, "profile_chunk_layer", None)
+                if i == 0 and profile is not None:
+                    from glm53_offload.diagnostics import optional_device_trace
+
+                    with optional_device_trace(profile):
+                        x, self.state["layers"][i] = self.prefill_layers[i](
+                            x, w, self.state["layers"][i], lengths, pos, mask, packed
+                        )
+                        x.block_until_ready()
+                    self.profile_chunk_layer = None
+                else:
+                    x, self.state["layers"][i] = self.prefill_layers[i](
+                        x, w, self.state["layers"][i], lengths, pos, mask, packed
+                    )
+            else:
+                function = self.chunk_qsa if c.is_qsa(i) else self.chunk_gdn
+                flat, mixed, inject, ids, weights, shared, cache = function(
+                    x, w, self.state["layers"][i], lengths, pos, mask
                 )
-                continue
-            function = self.chunk_qsa if c.is_qsa(i) else self.chunk_gdn
-            flat, mixed, inject, ids, weights, shared, cache = function(
-                x, w, self.state["layers"][i], lengths, pos, mask
-            )
-            routed = compute(packed["gate"], packed["up"], packed["down"], mixed, ids, weights)
-            x = self.write(flat, shared + routed, inject).reshape(batch, steps, -1)
-            self.state["layers"][i] = cache
+                routed = compute(packed["gate"], packed["up"], packed["down"], mixed, ids, weights)
+                x = self.write(flat, shared + routed, inject).reshape(batch, steps, -1)
+                self.state["layers"][i] = cache
+            if observe_layer is not None:
+                observe_layer(i, x)
         last = x[jnp.arange(batch), jnp.maximum(counts - 1, 0)]
         self.state["hidden"] = choose(jnp.asarray(counts > 0), last, self.state["hidden"])
         self.lengths = self.lengths + counts

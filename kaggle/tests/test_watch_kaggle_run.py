@@ -193,6 +193,162 @@ def test_terminal_status_callback_is_at_most_once_across_resume(
     assert saved["callback_state"] == "ACKNOWLEDGED"
 
 
+@pytest.fixture
+def lifecycle_callbacks(monkeypatch):
+    calls = []
+
+    def invoke(argv, prompt, timeout):
+        calls.append(prompt)
+        return dict(returncode=0, timed_out=False, error_type=None, stdout=b"accepted", stderr=b"")
+
+    monkeypatch.setattr(watcher, "_invoke_callback", invoke)
+    return calls
+
+
+def test_start_then_hourly_then_completion_without_duplicate_wakes(tmp_path, lifecycle_callbacks):
+    now = [1000.0]
+    api = FakeApi(
+        statuses=["UNCONFIRMED", "QUEUED", "RUNNING", "RUNNING", "RUNNING", "RUNNING", "COMPLETE"]
+    )
+    options = dict(
+        callback_argv=["wake"],
+        notify_on_start=True,
+        running_update_seconds=3600,
+        clock=lambda: now[0],
+    )
+    instance = make_watcher(tmp_path, api, **options)
+    instance.poll_once()
+    instance.poll_once()
+    assert not lifecycle_callbacks
+    instance.poll_once()
+    assert len(lifecycle_callbacks) == 1 and "event STARTED:" in lifecycle_callbacks[0]
+    now[0] += 3599
+    instance.poll_once()
+    assert len(lifecycle_callbacks) == 1
+    now[0] += 1
+    instance.poll_once()
+    assert len(lifecycle_callbacks) == 2 and "event RUNNING_HOUR_1:" in lifecycle_callbacks[-1]
+    resumed = make_watcher(tmp_path, api, **options)
+    resumed.poll_once()
+    assert len(lifecycle_callbacks) == 2
+    now[0] += 3600
+    assert resumed.poll_once() == "COMPLETE"
+    assert len(lifecycle_callbacks) == 3 and "terminal status COMPLETE" in lifecycle_callbacks[-1]
+    assert resumed.state["callback_state"] == "ACKNOWLEDGED"
+    assert "RUNNING_HOUR_2" not in resumed.state["activity_notifications"]
+
+
+def test_hourly_checks_continue_after_start_through_api_outage(tmp_path, lifecycle_callbacks):
+    now = [10.0]
+    api = FakeApi(statuses=["RUNNING", OSError("temporary"), "UNCONFIRMED"])
+    instance = make_watcher(
+        tmp_path,
+        api,
+        callback_argv=["wake"],
+        notify_on_start=True,
+        running_update_seconds=3600,
+        clock=lambda: now[0],
+    )
+    instance.poll_once()
+    now[0] += 3600
+    instance.poll_once()
+    assert len(lifecycle_callbacks) == 2
+    assert "Current API status: unavailable" in lifecycle_callbacks[-1]
+    assert "last poll error: OSError" in lifecycle_callbacks[-1]
+    assert instance.state["callback_attempted"] is False
+    now[0] += 3600
+    instance.poll_once()
+    assert len(lifecycle_callbacks) == 3 and "RUNNING_HOUR_2" in lifecycle_callbacks[-1]
+    assert "Current API status: UNCONFIRMED" in lifecycle_callbacks[-1]
+
+
+def test_restart_skips_missed_hourly_burst(tmp_path, lifecycle_callbacks):
+    now = [10.0]
+    api = FakeApi(statuses=["RUNNING", "RUNNING", "RUNNING"])
+    options = dict(
+        callback_argv=["wake"],
+        notify_on_start=True,
+        running_update_seconds=3600,
+        clock=lambda: now[0],
+    )
+    first = make_watcher(tmp_path, api, **options)
+    first.poll_once()
+    now[0] += 3 * 3600 + 5
+    resumed = make_watcher(tmp_path, api, **options)
+    resumed.poll_once()
+    resumed.poll_once()
+    assert len(lifecycle_callbacks) == 2
+    assert "RUNNING_HOUR_3" in lifecycle_callbacks[-1]
+
+
+def test_failed_start_wake_is_not_retried_or_treated_as_completion(tmp_path, monkeypatch):
+    now = [10.0]
+    calls = []
+
+    def invoke(argv, prompt, timeout):
+        calls.append(prompt)
+        return dict(
+            returncode=None, timed_out=True, error_type="TimeoutExpired", stdout=b"", stderr=b""
+        )
+
+    monkeypatch.setattr(watcher, "_invoke_callback", invoke)
+    api = FakeApi(statuses=["RUNNING", "RUNNING", "RUNNING"])
+    options = dict(
+        callback_argv=["wake"],
+        notify_on_start=True,
+        running_update_seconds=3600,
+        clock=lambda: now[0],
+    )
+    first = make_watcher(tmp_path, api, **options)
+    first.poll_once()
+    second = make_watcher(tmp_path, api, **options)
+    second.poll_once()
+    assert (
+        len(calls) == 1 and second.state["activity_notifications"]["STARTED"]["state"] == "FAILED"
+    )
+    assert second.state["callback_attempted"] is False
+    now[0] += 3600
+    second.poll_once()
+    assert len(calls) == 2 and "RUNNING_HOUR_1" in calls[-1]
+
+
+@pytest.mark.parametrize("interval", [-1, 1, 59, float("nan"), float("inf"), 86401])
+def test_activity_interval_is_bounded(tmp_path, interval):
+    with pytest.raises(watcher.WatchError, match="interval"):
+        make_watcher(tmp_path, FakeApi(), callback_argv=["wake"], running_update_seconds=interval)
+
+
+def test_activity_requires_callback(tmp_path):
+    with pytest.raises(watcher.WatchError, match="require a callback"):
+        make_watcher(tmp_path, FakeApi(), notify_on_start=True)
+
+
+def test_activity_notifications_are_opt_in(tmp_path, lifecycle_callbacks):
+    now = [10.0]
+    instance = make_watcher(
+        tmp_path,
+        FakeApi(statuses=["RUNNING", "RUNNING"]),
+        callback_argv=["wake"],
+        clock=lambda: now[0],
+    )
+    instance.poll_once()
+    now[0] += 7200
+    instance.poll_once()
+    assert not lifecycle_callbacks and "running_observed_at" not in instance.state
+
+
+def test_finishing_before_running_sends_only_completion(tmp_path, lifecycle_callbacks):
+    instance = make_watcher(
+        tmp_path,
+        FakeApi(statuses=["COMPLETE"]),
+        callback_argv=["wake"],
+        notify_on_start=True,
+        running_update_seconds=3600,
+    )
+    assert instance.poll_once() == "COMPLETE"
+    assert len(lifecycle_callbacks) == 1 and "terminal status COMPLETE" in lifecycle_callbacks[0]
+
+
 def test_ambiguous_callback_failure_is_not_retried_after_resume(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -428,3 +584,61 @@ def test_callback_uses_argv_without_shell_and_caps_diagnostics(
     assert captured["timeout"] == 12
     assert len(result["stdout"]) == watcher.MAX_CALLBACK_OUTPUT_BYTES
     assert result["stderr"] == b"diagnostic"
+
+
+@pytest.mark.parametrize("oversized", [False, True])
+def test_qwen_completion_downloads_exact_version_files_without_output_listing(
+    tmp_path, monkeypatch, oversized
+):
+    from contextlib import contextmanager
+
+    module = "kagglesdk.kernels.types.kernels_api_service"
+    monkeypatch.setitem(
+        sys.modules, module, SimpleNamespace(ApiDownloadKernelOutputRequest=SimpleNamespace)
+    )
+    adapter = watcher.KaggleApiAdapter(None)
+    monkeypatch.setattr(adapter, "current_version", lambda ref: 16)
+    body = b'{"status":"PASS"}'
+
+    class Response:
+        # No Content-Length: the streaming bound must still be enforced.
+        headers = {}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def iter_content(self, size):
+            yield body
+
+    def download(request):
+        assert request.owner_slug == "user" and request.version_number == 16
+        assert request.kernel_slug == "qwen38-flash-next-v5e8"
+        if request.file_path != "qwen38-trial/report.json":
+            error = RuntimeError("not found")
+            error.response = SimpleNamespace(status_code=404)
+            raise error
+        return Response()
+
+    @contextmanager
+    def client():
+        yield SimpleNamespace(
+            kernels=SimpleNamespace(
+                kernels_api_client=SimpleNamespace(download_kernel_output=download)
+            )
+        )
+
+    monkeypatch.setattr(adapter, "_client", client)
+    monkeypatch.setattr(
+        watcher, "ARTIFACT_LIMITS", {"report.json": 4 if oversized else 100, "worker.log": 100}
+    )
+    if oversized:
+        with pytest.raises(watcher.ArtifactTooLarge):
+            adapter.download_terminal_artifacts("user/qwen38-flash-next-v5e8", 16, tmp_path)
+        assert not (tmp_path / "report.json").exists()
+    else:
+        result = adapter.download_terminal_artifacts("user/qwen38-flash-next-v5e8", 16, tmp_path)
+        assert list(result) == ["report.json"]
+        assert (tmp_path / "report.json").read_bytes() == body

@@ -3,7 +3,7 @@
 [Repository overview](../README.md) · [Detailed results](experiment-results.md) ·
 [Version ledger (CSV)](experiment-ledger.csv)
 
-The full audit covers **38 saved versions across seven TPU notebook series**
+The full audit covers **40 saved versions across seven TPU notebook series**
 and **two CPU smoke-test versions**. This page highlights milestones from that
 history. The detailed results describe what each run measured and where it
 stopped.
@@ -34,6 +34,8 @@ than the public source snapshot.
 
 | Date (2026) | Trial | Result and what changed |
 | --- | --- | --- |
+| Nov 29 | [Qwen v19](qwen38_v19_results.md) | Full B1 evaluation and eight B2 replay checks passed. Native Torch row lookup matched hybrid B4 latency. |
+| Nov 20 | [Qwen v18](qwen38_v19_results.md) | B1 passed. B4 OCR failed. The B4 trace localized a 55.77 ms gather fusion. |
 | Nov 20 | [Qwen v17 · evaluation completed](qwen38-v17.md) | All 48 sequential assertions passed. B4 OCR drift was visible before the first generated token. Torch vision and both eight-rank layouts passed. Torch timing and BF16×6 probes hit a synchronization error. |
 | Nov 19 | Qwen v16 · startup error | Weave received its startup trace. The W&B heartbeat was missing during the 45-second readback window and appeared after the notebook stopped. The run ended before model tests. |
 | Nov 17 | Qwen v15 · evaluation completed | 48/48 sequential assertions passed. The B4 OCR error recurred. Torch vision passed FP32/BF16 reference checks. A missing module blocked the other backend comparisons, and duplicate archive paths broke the evidence ZIP. |

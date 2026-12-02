@@ -11,6 +11,14 @@ class DiagnosticBudgetExpired(Exception):
     pass
 
 
+def differences(actual, expected):
+    delta = actual.astype(np.float64) - expected.astype(np.float64)
+    return dict(
+        max_absolute_difference=float(np.max(np.abs(delta))),
+        relative_l2_difference=float(np.linalg.norm(delta) / max(np.linalg.norm(expected), 1e-30)),
+    )
+
+
 def diagnose(
     engine,
     prompts,
@@ -21,16 +29,16 @@ def diagnose(
     emit,
     destination,
     *,
-    seconds=300,
+    seconds=480,
     steps=64,
     clock=time.monotonic,
 ):
     """Compare identical target histories at B1, four copies and mixed B4.
 
-    Other mixed-batch rows decode normally. Only the target is teacher-forced;
-    these logits and forced tokens are diagnostic evidence, never quality
-    scores, generated answers or throughput samples. Nonfinite logits remain
-    a model correctness failure and propagate to the trial's hard gate.
+    Compare sampled prompt inputs and layer outputs, then isolate the output
+    projection by applying its B1 program to the B4 target hidden state. Other
+    mixed-batch rows decode normally. Only the target is teacher-forced.
+    Nonfinite logits propagate to the trial's hard correctness gate.
     """
     target = next((p for p in prompts if p["case"]["name"] == "read_text_stop_7"), None)
     report = dict(
@@ -40,6 +48,7 @@ def diagnose(
         timed_benchmark=False,
         max_steps=steps,
         cases=[],
+        prefill_comparisons={},
     )
     atomic_json(destination, report)
     if target is None or len(prompts) < 4:
@@ -47,16 +56,67 @@ def diagnose(
         atomic_json(destination, report)
         return report
     deadline = clock() + seconds
+    reference_samples = {}
 
-    def progress(**fields):
+    def check_budget():
         if clock() >= deadline:
             raise DiagnosticBudgetExpired()
+
+    def progress(**fields):
+        check_budget()
         emit(**fields)
 
-    def replay(chunk, row, reference=None):
+    def replay(name, chunk, row, reference=None, *, prefill_only=False):
         engine.release_state()
         progress(stage="batch_divergence", detail=f"prefill batch={len(chunk)} row={row}")
-        logits, history, _ = prefill(engine, chunk, hasher, ngrams, tokens, progress)
+        samples = []
+        prompt_length = len(target["ids"])
+
+        def observe(first, stage, values):
+            valid = min(prompt_length - first, values.shape[1])
+            if valid <= 0 or (first > 0 and first + valid < prompt_length):
+                return
+            check_budget()
+            # Compare the start, midpoint and end of the first and last
+            # target chunks. Read only this row, never a layer's entire state.
+            offsets = np.unique([0, valid // 2, valid - 1])
+            sample = np.asarray(values[row, offsets, :], dtype=np.float32)
+            key = (first, stage)
+            if reference is None:
+                reference_samples[key] = sample
+            else:
+                samples.append(
+                    dict(
+                        chunk_start=first,
+                        stage=stage,
+                        token_positions=(first + offsets).tolist(),
+                        **differences(sample, reference_samples[key]),
+                    )
+                )
+
+        logits, history, _ = prefill(
+            engine, chunk, hasher, ngrams, tokens, progress, observe=observe
+        )
+        if reference is not None:
+            check_budget()
+            full = np.asarray(logits, dtype=np.float32)
+            singleton = np.asarray(engine.logits(row=row), dtype=np.float32)[0]
+            active_prompt_rows = [bool(len(p["ids"])) for p in chunk]
+            if not np.isfinite(full[active_prompt_rows]).all() or not np.isfinite(singleton).all():
+                raise FloatingPointError("Nonfinite logits in batch divergence diagnostic")
+            report["prefill_comparisons"][name] = dict(
+                samples=samples,
+                first_different_sample=next(
+                    (s for s in samples if s["max_absolute_difference"] > 0), None
+                ),
+                # Hold the prefilled hidden fixed and change only the output
+                # projection shape, then compare the two B1 readouts.
+                readout_shape_delta=differences(full[row], singleton),
+                delta_with_same_b1_readout=differences(singleton, reference[1][0]),
+            )
+            atomic_json(destination, report)
+            if prefill_only:
+                return None
         active = np.ones(len(chunk), bool)
         records, scores, chosen = [], [], []
         for step in range(steps if reference is None else len(reference[0])):
@@ -80,15 +140,13 @@ def diagnose(
             if reference is not None:
                 ids[row] = reference[0][step]
                 base = reference[1][step]
-                difference = vector.astype(np.float64) - base.astype(np.float64)
+                drift = differences(vector, base)
                 record.update(
                     reference_token=int(ids[row]),
                     argmax_matches_reference=selected == int(ids[row]),
                     reference_token_rank=int(np.count_nonzero(vector > vector[ids[row]])) + 1,
-                    max_logit_absolute_difference=float(np.max(np.abs(difference))),
-                    relative_l2_difference=float(
-                        np.linalg.norm(difference) / max(np.linalg.norm(base), 1e-30)
-                    ),
+                    max_logit_absolute_difference=drift["max_absolute_difference"],
+                    relative_l2_difference=drift["relative_l2_difference"],
                 )
             records.append(record)
             scores.append(vector)
@@ -110,14 +168,14 @@ def diagnose(
 
     try:
         with tracing.span("batch_divergence_diagnostic") as span:
-            reference = replay([target], 0)
+            reference = replay("reference_b1", [target], 0)
             report["reference"] = dict(tokens=reference[0], steps=reference[2])
             atomic_json(destination, report)
             for name, chunk, row in (
                 ("identical_b4", [target] * 4, 0),
                 ("mixed_b4", [p for p in prompts if p is not target][:3] + [target], 3),
             ):
-                _, _, records = replay(chunk, row, reference)
+                _, _, records = replay(name, chunk, row, reference)
                 mismatch = next(
                     (r["step"] for r in records if not r["argmax_matches_reference"]), None
                 )
@@ -126,9 +184,24 @@ def diagnose(
                 )
                 atomic_json(destination, report)
             report["status"] = "MEASURED"
+            # Both controls use the same target pixels and token positions.
+            # B2 already crosses the prefill expert tiling threshold; padded B4
+            # preserves the compiled shape while removing other active routes.
+            padded = {**target, "ids": (), "positions": (), "visual": {}}
+            for name, chunk, row in (
+                ("identical_b2", [target] * 2, 0),
+                ("single_active_b4", [padded] * 3 + [target], 3),
+            ):
+                try:
+                    replay(name, chunk, row, reference, prefill_only=True)
+                except DiagnosticBudgetExpired:
+                    report["control_status"] = "PARTIAL_BUDGET"
+                    break
+            else:
+                report["control_status"] = "MEASURED"
             span.update(status=report["status"], cases=len(report["cases"]))
     except DiagnosticBudgetExpired:
-        report["status"] = "SKIPPED_BUDGET" if not report["cases"] else "PARTIAL_BUDGET"
+        report["status"] = "PARTIAL_BUDGET" if report["prefill_comparisons"] else "SKIPPED_BUDGET"
     except Exception as error:
         report.update(status="ERROR", error_type=type(error).__name__)
         raise

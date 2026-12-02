@@ -2,7 +2,7 @@
 
 Each method owns a separate worker process. References use CPU FP64 on the
 same FP32 input bytes. CPU correctness mode never reports hardware timings.
-This tests operators, not a full Torch model or an accumulated recurrent error.
+This tests operators and an isolated recurrent state rollout.
 """
 
 import argparse
@@ -19,17 +19,17 @@ def fixtures(cpu=False):
     rng = np.random.default_rng(63016)
     for batch in (1, 2, 4, 8):
         # Router-like dense projection and a grouped recurrent-state read.
-        width, outputs = (256, 32) if cpu else (2560, 256)
+        width, outputs = (256, 32) if cpu else (2560, 512)
         yield (
             f"router-b{batch}",
             rng.normal(0, 0.1, (batch, width)).astype(np.float32),
             rng.normal(0, 0.1, (outputs, width)).astype(np.float32),
         )
-        width = 32 if cpu else 256
+        width, heads = (32, 4) if cpu else (128, 48)
         yield (
             f"state-read-b{batch}",
-            rng.normal(0, 0.1, (batch * 4, 1, width)).astype(np.float32),
-            rng.normal(0, 0.1, (batch * 4, width, width)).astype(np.float32),
+            rng.normal(0, 0.1, (batch * heads, 1, width)).astype(np.float32),
+            rng.normal(0, 0.1, (batch * heads, width, width)).astype(np.float32),
         )
     # A near-cancelling dot and operands with a broad normal exponent range.
     # Keep the same fixtures on CPU and TPU so these gates are tested locally.
@@ -46,22 +46,96 @@ def fixtures(cpu=False):
     )
 
 
+def recurrent_rollout(torch, operator, device):
+    """Exercise GDN state reads, writes and readout with accumulated error."""
+    from .runtime import synchronize
+
+    cpu = device == "cpu"
+    batch, heads, width, steps = (2, 4, 32, 8) if cpu else (4, 48, 128, 16)
+    rng = np.random.default_rng(63017)
+    shape = steps, batch * heads, 1, width
+    q, k, v = (rng.normal(0, 0.1, shape).astype(np.float32) for _ in range(3))
+    k /= np.linalg.norm(k, axis=-1, keepdims=True)
+    q /= np.linalg.norm(q, axis=-1, keepdims=True) * width**0.5
+    decay, beta = (
+        rng.uniform(lo, hi, (steps, batch * heads, 1, 1)).astype(np.float32)
+        for lo, hi in ((0.8, 0.99), (0.2, 0.8))
+    )
+    inputs = (q, k, v, decay, beta)
+
+    def forward(state, q, k, v, decay, beta):
+        state = state * decay
+        delta = (v - operator(k, state.transpose(-1, -2))) * beta
+        state = state + k.transpose(-1, -2) * delta
+        return operator(q, state.transpose(-1, -2)), state
+
+    torch.compiler.reset()
+    compiled = torch.compile(
+        forward, backend="eager" if cpu else "tpu", fullgraph=True, dynamic=False
+    )
+    state = torch.zeros((batch * heads, width, width), dtype=torch.float32, device=device)
+    reference = np.zeros(tuple(state.shape), np.float64)
+    state_error = output_error = 0.0
+    correct = True
+    first_seconds = None
+    for i, arrays in enumerate(zip(*inputs, strict=True)):
+        args = tuple(torch.from_numpy(a).to(device) for a in arrays)
+        started = time.perf_counter()
+        output, state = compiled(state, *args)
+        synchronize(state)
+        if i == 0:
+            first_seconds = time.perf_counter() - started
+
+        qi, ki, vi, di, bi = (a.astype(np.float64) for a in arrays)
+        reference *= di
+        reference += ki.swapaxes(-1, -2) @ ((vi - ki @ reference) * bi)
+        expected = qi @ reference
+        actual_state = state.detach().cpu().numpy()
+        actual_output = output.detach().cpu().numpy()
+        if not (np.isfinite(actual_state).all() and np.isfinite(actual_output).all()):
+            raise FloatingPointError(f"Nonfinite recurrent state or output at step {i}")
+        state_error = max(state_error, float(np.max(np.abs(actual_state - reference))))
+        output_error = max(output_error, float(np.max(np.abs(actual_output - expected))))
+        correct &= np.allclose(actual_state, reference, atol=1e-5, rtol=1e-5)
+        correct &= np.allclose(actual_output, expected, atol=1e-5, rtol=1e-5)
+
+    result = dict(
+        name="gdn-forward-rollout",
+        batch=batch,
+        heads=heads,
+        width=width,
+        steps=steps,
+        input_sha256=hashlib.sha256(b"".join(a.tobytes() for a in inputs)).hexdigest(),
+        max_state_absolute_error=state_error,
+        max_output_absolute_error=output_error,
+        correctness="PASS" if correct else "FAIL",
+    )
+    if correct and not cpu:
+        result["compile_and_first_execute_seconds"] = first_seconds
+        result.update(sample(compiled, (state, *args), lambda pair: synchronize(pair[1]), 7))
+    return result
+
+
 def run(args):
     import torch
 
     from .ops import matmul_bf16_x6, matmul_f32
+    from .runtime import synchronize
 
     report = dict(
         status="running",
         method=args.method,
         correctness_only=args.correctness_only,
         production_enabled=False,
-        scope="fp32_matmul_operators_not_full_model_or_recurrent_rollout",
-        retained_terms=["hh", "hm", "mh", "hl", "mm", "lh"],
-        discarded_terms=["ml", "lm", "ll"],
+        scope="fp32_matmuls_and_gdn_state_rollout",
         tolerance=dict(atol=1e-5, rtol=1e-5),
         cases=[],
     )
+    if args.method == "explicit_x6":
+        report.update(
+            retained_terms=["hh", "hm", "mh", "hl", "mm", "lh"],
+            discarded_terms=["ml", "lm", "ll"],
+        )
     save(args.output, report)
     try:
         if args.correctness_only:
@@ -74,15 +148,11 @@ def run(args):
             device = "tpu"
         operator = matmul_bf16_x6 if args.method == "explicit_x6" else matmul_f32
 
-        def sync(value):
-            if device == "tpu":
-                torch.tpu.synchronize()
-
         for name, x, w in fixtures(args.correctness_only):
             # Every shape is used once, with all warm samples taken together.
             # Retire Dynamo's prior shape guards rather than exceeding its
             # eight-specialization limit on this bounded ten-shape sweep.
-            torch._dynamo.reset()
+            torch.compiler.reset()
             fn = torch.compile(
                 operator,
                 backend="eager" if args.correctness_only else "tpu",
@@ -100,7 +170,7 @@ def run(args):
             arguments = tuple(torch.from_numpy(a).to(device) for a in (x, w))
             started = time.perf_counter()
             value = fn(*arguments)
-            sync(value)
+            synchronize(value)
             first_seconds = time.perf_counter() - started
             actual = value.detach().float().cpu().numpy()
             if actual.shape != reference.shape or not np.isfinite(actual).all():
@@ -120,9 +190,12 @@ def run(args):
                 row["correctness"] = "PASS"
                 if not args.correctness_only:
                     row["compile_and_first_execute_seconds"] = first_seconds
-                    row.update(sample(fn, arguments, sync, 7))
+                    row.update(sample(fn, arguments, synchronize, 7))
             report["cases"].append(row)
             save(args.output, report)
+        report["phase"] = "gdn-forward-rollout"
+        save(args.output, report)
+        report["cases"].append(recurrent_rollout(torch, operator, device))
         report["status"] = (
             "passed" if all(c["correctness"] == "PASS" for c in report["cases"]) else "failed"
         )

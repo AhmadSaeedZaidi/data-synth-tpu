@@ -191,7 +191,7 @@ def prepare_prompt(
     )
 
 
-def prefill(engine, prompts, hasher, ngrams, tokens, emit, memory=None):
+def prefill(engine, prompts, hasher, ngrams, tokens, emit, memory=None, *, observe=None):
     batch, c = len(prompts), engine.config
     start = time.perf_counter()
     engine.reset(batch)
@@ -228,11 +228,19 @@ def prefill(engine, prompts, hasher, ngrams, tokens, emit, memory=None):
                 for step in range(first, min(first + window, len(prompt["ids"]))):
                     if step in prompt["visual"]:
                         embeddings[row, step - first] = prompt["visual"][step]
+            positions = np.stack(positions, 1)
+            observe_layer = None
+            if observe is not None:
+                observe(first, "embeddings", embeddings)
+                observe(first, "ngram_features", features)
+                observe(first, "positions", positions)
+                observe_layer = partial(observe, first)
             engine.forward_chunk(
                 embeddings,
                 features,
-                np.stack(positions, 1),
+                positions,
                 mask,
+                observe_layer=observe_layer,
             )
             engine.state["hidden"].block_until_ready()
             if memory and first % 64 == 0:
@@ -766,12 +774,22 @@ def main():
             images.update(real_images)
             cases.extend(real_cases)
         images.update(evaluation_images)
+        packet = None
+        production_requests = []
+        if config.get("synthesis_bundle"):
+            from .synthesis import load_packet
+
+            packet, production_images = load_packet(
+                config["synthesis_bundle"], config["synthesis_sha256"]
+            )
+            images.update(production_images)
+            production_requests = packet["requests"] + packet["reserve_requests"]
         if config.get("quality_first", False):
             # Replay requests must use the same input/completion policy as
             # evaluation, rather than silently reverting to low-resolution OCR.
             cases = [quality_case(case) for case in cases]
         # Tokenize every requested case before loading vision or full model weights.
-        preflight_cases = evaluation_cases or cases
+        preflight_cases = list(evaluation_cases or cases) + [r["case"] for r in production_requests]
         report["token_preflight"] = []
         for case in preflight_cases:
             planned = prepare_prompt(
@@ -816,6 +834,7 @@ def main():
                 prompts.append(prompt)
         evaluation_prompts = []
         for case in evaluation_cases:
+            started_prepare = time.monotonic()
             emit(stage="evaluation_vision_encode", detail=case["name"])
             with tracing.span("vision_encode", case=case["name"]):
                 prompt = prepare_prompt(
@@ -829,8 +848,30 @@ def main():
                     vision_cache=vision_cache,
                 )
                 evaluation_prompts.append(
-                    {**prompt, "request_id": f"evaluation-{case['name']}", "replay_index": 0}
+                    {
+                        **prompt,
+                        "request_id": f"evaluation-{case['name']}",
+                        "replay_index": 0,
+                        "vision_prepare_seconds": time.monotonic() - started_prepare,
+                    }
                 )
+        production_prompts = {}
+        for request in production_requests:
+            key = request["request_sha256"]
+            emit(stage="synthesis_vision_encode", detail=key)
+            ts = time.monotonic()
+            prepared = prepare_prompt(
+                tokenizer,
+                request["case"],
+                images,
+                encoder,
+                c,
+                max_new_tokens=8192,
+                effort=config["reasoning_effort"],
+                vision_cache=vision_cache,
+            )
+            prepared.update(request_id=key, vision_prepare_seconds=time.monotonic() - ts)
+            production_prompts[key] = prepared
         prompts = replay_workload(prompts, config.get("requests"), config["batch_sizes"])
         report["workload"] = dict(
             requests_per_batch_size=len(prompts),
@@ -881,6 +922,124 @@ def main():
             "prefill_expert_group_size": expert_options["prefill_group_size"],
             "gdn_prefill": gdn_prefill,
         }
+        if packet is not None:
+            from .layer_probe import inspect_layer
+            from .synthesis import run_card
+
+            def admit_shape(b):
+                return memory.admit(b, plans[b])
+
+            def execute(chunk, *, profile=None):
+                b = len(chunk)
+                engine.release_state()
+                admission = admit_shape(b)
+                if not admission["admitted"]:
+                    raise MemoryError(f"B{b} denied by per-chip admission: {admission}")
+                baseline = len(memory.records) - 1
+                ts = time.monotonic()
+                logits, history, seconds = prefill(
+                    engine, chunk, hasher, ngrams, tokens, emit, memory
+                )
+                rows, timing = generate(
+                    engine,
+                    chunk,
+                    logits,
+                    history,
+                    hasher,
+                    ngrams,
+                    tokens,
+                    tokenizer,
+                    config["evaluation_max_new_tokens"],
+                    emit,
+                    memory,
+                )
+                elapsed = time.monotonic() - ts
+                memory.complete(b, baseline)
+                vision = sum(p["vision_prepare_seconds"] for p in chunk)
+                result = dict(
+                    batch=b,
+                    prefill_seconds=seconds,
+                    cases=rows,
+                    **timing,
+                    vision_prepare_seconds=vision,
+                    vision_inclusive_seconds=elapsed + vision,
+                )
+                del logits, history
+                if profile:
+                    # Profile a bounded, real mixed prefix outside the measured request.
+                    from contextlib import ExitStack
+
+                    short = [
+                        {
+                            **p,
+                            "ids": p["ids"][:128],
+                            "positions": p["positions"][:128],
+                            "visual": {k: v for k, v in p["visual"].items() if k < 128},
+                            "next_position": int(p["positions"][:128].max()) + 1,
+                            "case": {**p["case"], "answer_reserve_tokens": 0},
+                        }
+                        for p in chunk
+                    ]
+                    with ExitStack() as stack:
+                        engine.profile_chunk_layer = (
+                            directory / "profiles" / "mixed-b2-layer0" / "device-trace"
+                        )
+                        stack.callback(setattr, engine, "profile_chunk_layer", None)
+                        logits, history, _ = prefill(engine, short, hasher, ngrams, tokens, emit)
+                    generate(
+                        engine,
+                        short,
+                        logits,
+                        history,
+                        hasher,
+                        ngrams,
+                        tokens,
+                        tokenizer,
+                        3,
+                        emit,
+                        record_cases=False,
+                        profile_directory=directory / "profiles" / profile / "device-trace",
+                    )
+                return result
+
+            def inspect(prompt):
+                path = directory / "layer-zero.json"
+                end = min(time.monotonic() + 1500, config["session_started_monotonic"] + 320 * 60)
+                try:
+                    return inspect_layer(
+                        engine, prompt, tokens, expert_options, admit_shape, emit, path, end
+                    )
+                except (FloatingPointError, MemoryError):
+                    raise
+                except Exception as error:
+                    # A clean state release is required before the separate Torch worker.
+                    if "RESOURCE_EXHAUSTED" in str(error).upper():
+                        raise
+                    engine.release_state()
+                    record = dict(
+                        status="INCOMPLETE",
+                        error_type=type(error).__name__,
+                        detail=str(error)[:500],
+                    )
+                    if path.exists():
+                        record["partial"] = json.loads(path.read_text())
+                    atomic_json(path, record)
+                    return record
+
+            run_card(
+                config,
+                directory,
+                report,
+                packet,
+                production_prompts,
+                evaluation_prompts,
+                execute,
+                inspect,
+                emit,
+            )
+            engine.release_state()
+            report["memory"] = memory.summary()
+            return
         if evaluation_prompts:
             evaluation_batch = config.get("evaluation_batch_size", 8)
             engine.release_state()
@@ -1034,7 +1193,13 @@ def main():
             admission = memory.admit(4, plans[4]) if 4 in plans else {"admitted": False}
             if admission["admitted"]:
                 report["batch_divergence"] = diagnose(
-                    engine, prompts[:8], hasher, ngrams, tokens, prefill, emit,
+                    engine,
+                    prompts[:8],
+                    hasher,
+                    ngrams,
+                    tokens,
+                    prefill,
+                    emit,
                     directory / "batch-divergence.json",
                 )
             else:

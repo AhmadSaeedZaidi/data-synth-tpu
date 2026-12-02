@@ -4,16 +4,16 @@
 
 ## How much did we run?
 
-The November 19, 2026 audit found **38 saved versions across seven TPU notebook
+The version ledger through November 29, 2026 records **40 saved versions across seven TPU notebook
 series**, plus **two CPU smoke-test versions**. The main Qwen and GLM series alone
-account for **32 versions**. The shorter timeline is a selection of milestones.
+account for **34 versions**. The shorter timeline is a selection of milestones.
 
 | Series | Saved versions | Kaggle COMPLETE | ERROR | Canceled | Unconfirmed |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Qwen3.8-Flash-Next | 17 | 7 | 7 | 3 | 0 |
+| Qwen3.8-Flash-Next | 19 | 9 | 7 | 3 | 0 |
 | GLM-5.3-Flash Q4/Q6 | 15 | 8 | 3 | 4 | 0 |
 | TPU environment, vision, runtime, and BF16 probes | 6 | 6 | 0 | 0 | 0 |
-| **TPU-series total** | **38** | **21** | **10** | **7** | **0** |
+| **TPU-series total** | **40** | **23** | **10** | **7** | **0** |
 | CPU tracking and publisher smoke tests | 2 | 2 | 0 | 0 | 0 |
 
 The unit is a saved notebook version with a version-specific Kaggle status.
@@ -52,6 +52,8 @@ evaluation when an export error leaves Kaggle at `ERROR`.
 | v14 | COMPLETE | Profile export worked. With the updated formatting rules and configured final-answer reserve, the sequential suite scored **48/48**. B1/B2 replay passed. B4 OCR returned `STOP ?` where B1/B2 returned `STOP 7`. |
 | v15 | ERROR | Again **48/48** sequential, with the same B4 OCR error. Native Torch vision passed. A missing packed-Q6 module blocked the backend and EP/TP comparisons. An archive filename collision failed export after the JAX worker exited. |
 | v16 | ERROR | The notebook reached W&B and Weave. The W&B heartbeat appeared after the startup deadline, so the notebook exited before the TPU comparisons and model evaluation. |
+| v19 | COMPLETE | Application passed. Six episodes produced twelve reviewable proposals. [Measurements](qwen38_v19_results.md) |
+| v18 | COMPLETE | B1 passed all assertions, B4 OCR failed. [Measurements](qwen38_v19_results.md) |
 | v17 | COMPLETE | **48/48** sequential, with B4 OCR drift before generation. Torch vision and eight-rank EP/TP passed. Synchronization blocked the Torch timing and BF16×6 probes. [Detailed breakdown](qwen38-v17.md) |
 
 The full sequential suite has 49 cases, including one ungraded control. Its 48

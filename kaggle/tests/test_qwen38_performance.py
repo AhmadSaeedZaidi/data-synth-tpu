@@ -87,8 +87,19 @@ def test_prefill_batched_ram_gathers_match_serial_model_with_images_and_padding(
             embedding[:] = visual[:, step - 2]
         engine.forward(embedding, ngram[hashes].reshape(2, -1), positions[:, step], active)
     expected = np.asarray(engine.logits()).copy()
-    logits, actual_history, _ = prefill(engine, prompts, hasher, ngrams, tokens, lambda **kw: None)
+    checkpoints = {}
+
+    def observe(first, stage, values):
+        checkpoints[first, stage] = np.asarray(values[1, 8])
+
+    logits, actual_history, _ = prefill(
+        engine, prompts, hasher, ngrams, tokens, lambda **kw: None, observe=observe
+    )
     np.testing.assert_allclose(np.asarray(logits), expected, rtol=3e-6, atol=3e-6)
+    np.testing.assert_allclose(engine.logits(row=1), expected[1:2], rtol=3e-6, atol=3e-6)
+    np.testing.assert_array_equal(checkpoints[0, "embeddings"], host[prompts[1]["ids"][-1]])
+    np.testing.assert_array_equal(checkpoints[0, "positions"], prompts[1]["positions"][-1])
+    np.testing.assert_array_equal(checkpoints[0, c.layers - 1], engine.state["hidden"][1])
     np.testing.assert_array_equal(actual_history, history)
     np.testing.assert_array_equal(engine.lengths, [12, 9])
     assert tokens.hits + tokens.misses == 21

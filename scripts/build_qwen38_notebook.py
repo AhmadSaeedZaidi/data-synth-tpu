@@ -67,6 +67,7 @@ def build(
     *,
     beamng_bundle=None,
     evaluation_bundle=None,
+    synthesis_bundle=None,
     embed_key_file=None,
     batch_sizes=None,
     requests=None,
@@ -84,6 +85,8 @@ def build(
 
     if expert_compute not in {"bf16", "auto_int8"} or gdn_prefill not in {"serial", "chunked"}:
         raise ValueError("Unsupported expert compute or GDN prefill policy")
+    if synthesis_bundle and not (quality_first and torch_comparison and evaluation_bundle):
+        raise ValueError("Synthesis trial requires the full evaluation and backend comparison")
     if quality_first and not evaluation_bundle:
         raise ValueError("Quality-first mode requires the complete evaluation bundle")
     batch_sizes = (
@@ -112,6 +115,10 @@ def build(
         for name in ("__init__.py", "layout.py", "reference.py"):
             files["packed_q6/" + name] = (ROOT / "kaggle/packed_q6" / name).read_bytes()
         files["requirements-torchtpu.txt"] = (ROOT / "requirements-torchtpu.txt").read_bytes()
+    if synthesis_bundle:
+        files["experiments/reproduce_torchtpu_cache_gather.py"] = (
+            ROOT / "scripts/reproduce_torchtpu_cache_gather.py"
+        ).read_bytes()
     if optimization_probes:
         files["experiments/benchmark_qwen38_kv_gather.py"] = (
             ROOT / "scripts/benchmark_qwen38_kv_gather.py"
@@ -184,6 +191,15 @@ def build(
             evaluation_sha256=sha,
             evaluation_batch_size=1 if quality_first else 8,
             evaluation_expected_cases=len(cases),
+        )
+    if synthesis_bundle:
+        from qwen38_tpu.synthesis import load_packet
+
+        sha = digest(Path(synthesis_bundle).read_bytes())
+        load_packet(synthesis_bundle, sha)
+        shutil.copyfile(synthesis_bundle, dataset / "qwen38-synthesis.bundle")
+        config.update(
+            synthesis_sha256=sha, torch_after_model=True, batch_divergence_diagnostic=False
         )
     (dataset / "dataset-metadata.json").write_text(
         json.dumps(
@@ -279,7 +295,15 @@ hour active-session watchdog. Full Q8 is rejected unless its memory plan fits.
             "The probe does not change model quantization or inference precision. The full "
             "quality suite, expert calibration and batch benchmarks remain enabled.\n"
         ]
-    if torch_comparison:
+    if synthesis_bundle:
+        cells[0]["source"] = [
+            "# Qwen3.8 Flash Next — BeamNG teacher and TorchTPU gather trial\n",
+            "Six-hour v5e-8 trial. Native JAX Q6 vision, host ngrams, 16K Q8 and xhigh. "
+            "Checkpoint six B1 proposals, score 49 controls, compare B2 on matched "
+            "real BeamNG/OCR/spatial/SFT inputs, then attempt grounded requests and the layer-zero "
+            "OCR diagnostic. After JAX exits, compare native and hybrid TorchTPU cache reads.",
+        ]
+    elif torch_comparison:
         cells[0]["source"] += [
             "\nTorchTPU investigation: use an isolated pinned environment; compare JAX, "
             "Torch eager/compiled and hybrid packed projections and Q8 KV reads at B1/2/4/8. "
@@ -323,6 +347,11 @@ _run = Path(CONFIG['output_dir'])
 _run.mkdir(parents=True, exist_ok=True)
 if CONFIG.get('beamng_fixture_sha256'):
     CONFIG['beamng_fixture_bundle'] = str(_assets.parent / 'qwen38-beamng-fixtures.bundle')
+if CONFIG.get('synthesis_sha256'):
+    from qwen38_tpu.synthesis import load_packet
+    CONFIG['synthesis_bundle'] = str(_assets.parent / 'qwen38-synthesis.bundle')
+    load_packet(CONFIG['synthesis_bundle'], CONFIG['synthesis_sha256'])
+    CONFIG['session_started_monotonic'] = _started
 if CONFIG.get('evaluation_sha256'):
     CONFIG['evaluation_bundle'] = str(_assets.parent / 'qwen38-evaluation.bundle')
 (_run / 'config.json').write_text(json.dumps(CONFIG, indent=2))
@@ -354,7 +383,8 @@ def _save_evidence():
                      _run / 'kv-gather.log', _run / 'packed-q6.log',
                      _run / 'rounding-probe.json', _run / 'rounding-probe.log',
                      _run / 'torchtpu-comparison.json',
-                     _run / 'batch-divergence.json',
+                     _run / 'batch-divergence.json', _run / 'layer-zero.json',
+                     *sorted((_run / 'synthesis').glob('*.json')),
                      *sorted((_run / 'torchtpu').glob('*.json')),
                      *sorted((_run / 'torchtpu').glob('*.log'))],
     )
@@ -415,7 +445,7 @@ _env['PYTHONUNBUFFERED'] = '1'
 _process = None
 _result = None
 try:
-    if CONFIG.get('torch_comparison', False):
+    if CONFIG.get('torch_comparison', False) and not CONFIG.get('torch_after_model'):
         from qwen38_torch.session import run_investigation
         _torch = run_investigation(
             CONFIG, _run, _monitor,
@@ -437,7 +467,8 @@ try:
         print({'rounding_probe': _rounding.get('status'), 'production_enabled': False})
     _config.write_text(json.dumps(CONFIG, indent=2))
     # Leave a minute within the six-hour budget for termination and diagnostics.
-    _remaining = CONFIG['deadline_seconds'] - (time.monotonic() - _started) - 60
+    _reserve = 720 if CONFIG.get('torch_after_model') else 60
+    _remaining = CONFIG['deadline_seconds'] - (time.monotonic() - _started) - _reserve
     if _remaining <= 0:
         raise TimeoutError('Active-session budget exhausted during setup')
     with (_run / 'worker.log').open('w') as log:
@@ -468,6 +499,18 @@ finally:
     _report = finalize_report(
         _run, _result, _process.returncode if _process is not None else None,
     )
+    _jax_released = (_process is not None and _process.returncode == 0
+                     and _result and _result.get('status') == 'EXITED')
+    _baseline_ok = (_report.get('evaluation_coverage') == 'COMPLETE' and
+                    all(r.get('passed') is True for b in _report.get('evaluation_results', [])
+                        for r in b['cases'] if r.get('asserted', True)))
+    if CONFIG.get('torch_after_model') and _jax_released and _baseline_ok:
+        from qwen38_torch.session import run_investigation
+        try:
+            run_investigation(CONFIG, _run, _monitor,
+                remaining_seconds=CONFIG['deadline_seconds'] - (time.monotonic() - _started))
+        finally:
+            _save_evidence()
     if CONFIG.get('torch_comparison') and (_run / 'torchtpu-comparison.json').is_file():
         _report['torchtpu_investigation'] = json.loads(
             (_run / 'torchtpu-comparison.json').read_text()
@@ -479,6 +522,8 @@ finally:
     _failed = _report['status'] in {
         'ERROR', 'TIMEOUT', 'STALLED', 'INTERRUPTED',
     }
+    if CONFIG.get('synthesis_sha256'):
+        _failed = _failed or _report['status'] != 'PASS'
     _finish_tracking((_process.returncode or int(_failed)) if _process is not None else 1)
     _save_evidence()
 print({key: _report.get(key) for key in (
@@ -555,6 +600,7 @@ def main():
     parser.add_argument("--torch-comparison", action="store_true")
     parser.add_argument("--beamng-bundle", type=Path)
     parser.add_argument("--evaluation-bundle", type=Path)
+    parser.add_argument("--synthesis-bundle", type=Path)
     parser.add_argument("--batch-sizes", type=int, nargs="+")
     parser.add_argument("--expert-compute", choices=("bf16", "auto_int8"), default="bf16")
     parser.add_argument("--gdn-prefill", choices=("serial", "chunked"), default="serial")
@@ -574,6 +620,7 @@ def main():
             args.output,
             beamng_bundle=args.beamng_bundle,
             evaluation_bundle=args.evaluation_bundle,
+            synthesis_bundle=args.synthesis_bundle,
             embed_key_file=args.embed_key_file,
             batch_sizes=args.batch_sizes,
             requests=args.requests,

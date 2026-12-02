@@ -10,13 +10,14 @@ def register_projection(name, qtype, width):
     import jax
     import jax.numpy as jnp
     import torch
+    from qwen38_tpu.precision import compute_cast
     from qwen38_tpu.quant import dequantize_rows
 
     if qtype not in {"Q6_K", "Q8_0"}:
         raise ValueError("Unsupported packed projection type")
 
     def projection(x: jax.Array, raw: jax.Array) -> jax.Array:
-        weight = dequantize_rows(raw, qtype, width, backend="jax", dtype=x.dtype)
+        weight = compute_cast(dequantize_rows(raw, qtype, width, backend="jax"), x.dtype)
         return jnp.matmul(x, weight.T, preferred_element_type=jnp.float32)
 
     # jax_op uses annotations to create the custom operator schema and exports

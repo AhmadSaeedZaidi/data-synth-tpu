@@ -3,6 +3,13 @@
 import importlib.metadata
 
 
+def synchronize(value):
+    import torch
+
+    if value.device.type == "tpu":
+        torch.accelerator.synchronize(value.device)
+
+
 def configure_tpu():
     import torch
     import torch_tpu  # noqa: F401 - registers the native backend

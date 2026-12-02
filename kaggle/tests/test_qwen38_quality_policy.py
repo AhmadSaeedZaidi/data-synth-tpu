@@ -199,7 +199,9 @@ def test_quality_notebook_bootstraps_full_suite_with_long_context(
     assert config["evaluation_expected_cases"] == 49 and config["evaluation_max_new_tokens"] == 8192
     assert config["max_new_tokens"] == 4096
     assert config["stop_on_evaluation_collapse"] is False
-    assert config["reasoning_effort"] == "xhigh" and config["require_live_tracking"]
+    assert config["reasoning_effort"] == "xhigh"
+    assert config["weave_enabled"] and config["wandb_mode"] == "online"
+    assert config["allow_tracking_fallback"] and not config["require_live_tracking"]
     assert not config["optimization_probes"] and not config["packed_q6_probe"]
     assert config["rounding_probe"] is bundled and config["deadline_seconds"] == 21600
     assert config["quant"] == "q6" and config["expert_compute"] == "bf16"

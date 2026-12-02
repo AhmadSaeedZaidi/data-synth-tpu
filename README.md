@@ -19,6 +19,12 @@ vision, and a Q8 KV cache.
 
 ## Results so far
 
+**V19 passed the full JAX evaluation and produced 12 reviewable BeamNG proposals.**
+The native B4 TorchTPU cache read improved from 58.09 to 2.27 ms.
+[Measured v18 and v19 results](docs/qwen38_v19_results.md)
+
+### Earlier v17 measurements
+
 - **Quality.** Qwen v14, v15 and v17 passed all 48 asserted sequential checks,
   including four schema checks. The same OCR case failed at batch 4.
 - **Decode.** Qwen v17 measured **8.08 / 8.30 / 10.22 tokens/s** at batch

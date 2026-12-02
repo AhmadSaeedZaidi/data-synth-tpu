@@ -89,6 +89,20 @@ def test_probe_zero_exit_without_report_is_failure(tmp_path):
     assert result["status"] == "failed"
 
 
+def test_failed_probe_preserves_live_error_detail_and_redacts_tracking_key(tmp_path, monkeypatch):
+    monkeypatch.setenv("WANDB_API_KEY", "fake-task-key")
+    result = run_probe(
+        [sys.executable, "-c", "print('missing input fake-task-key'); raise SystemExit(1)"],
+        tmp_path / "probe.json",
+        tmp_path,
+        timeout=10,
+    )
+    assert result["status"] == "failed"
+    assert result["error_type"] == "ProbeProcessError"
+    assert "missing input [REDACTED]" in result["error"]
+    assert "fake-task-key" not in result["error"]
+
+
 @pytest.mark.parametrize("status", ["passed", "failed", "timed_out"])
 def test_bundled_rounding_preserves_failure_without_changing_model_policy(
     tmp_path, monkeypatch, status

@@ -46,7 +46,7 @@ def started(staged, monkeypatch):
     finished = []
     monitor = SimpleNamespace(finish=lambda code: finished.append(code))
     monkeypatch.setattr(tracking_check, "load_kaggle_key", lambda: {"status": "PASS"})
-    monkeypatch.setattr(tracking_check, "require_live_tracking", lambda *args: {"status": "PASS"})
+    monkeypatch.setattr(tracking_check, "check_live_tracking", lambda *args: {"status": "PASS"})
     monkeypatch.setattr(monitoring, "RunMonitor", lambda *args, **kwargs: monitor)
     monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: SimpleNamespace(returncode=0))
     # Exercise the notebook's timeout arguments without creating background SDK threads.
@@ -128,37 +128,46 @@ def test_private_authentication_rejects_public_or_tracked_notebooks(tmp_path, mo
     assert not (tmp_path / "tracked.ipynb").exists()
 
 
-def test_secret_failure_stops_before_install_and_preserves_evidence(started, monkeypatch):
+def test_secret_failure_selects_local_tracking(started, monkeypatch):
     cells, working, env, finished = started
-    installed = []
-    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: installed.append(True))
 
     def unavailable():
         raise tracking_check.TrackingCheckError("secret unavailable")
 
     monkeypatch.setattr(tracking_check, "load_kaggle_key", unavailable)
-    with pytest.raises(tracking_check.TrackingCheckError):
-        exec(cells[1], env)
-    assert not installed and not finished
-    report = json.loads((working / "qwen38-trial/report.json").read_text())
-    assert report == {"status": "ERROR", "phase": "startup", "error_type": "TrackingCheckError"}
-    with zipfile.ZipFile(working / "qwen38-evidence.zip") as archive:
-        assert "report.json" in archive.namelist()
-        assert "config.json" in archive.namelist()
+    exec(cells[1], env)
+    proof = json.loads((working / "qwen38-trial/tracking-readback.json").read_text())
+    assert proof["credentials"]["status"] == "UNAVAILABLE"
+    assert env["CONFIG"]["wandb_mode"] == "disabled"
+    assert not env["CONFIG"]["weave_enabled"] and env["CONFIG"]["local_traces"]
+    assert not finished
 
 
-def test_tracking_failure_closes_monitor_and_preserves_evidence(started, monkeypatch):
+@pytest.mark.parametrize("error_type", [tracking_check.TrackingCheckError, TimeoutError])
+def test_tracking_failure_still_launches_model_and_preserves_evidence(
+    started, monkeypatch, error_type
+):
     cells, working, env, finished = started
 
     def missing(*args):
-        raise tracking_check.TrackingCheckError("remote records missing")
+        raise error_type("remote records missing")
 
-    monkeypatch.setattr(tracking_check, "require_live_tracking", missing)
-    with pytest.raises(tracking_check.TrackingCheckError):
-        exec(cells[1], env)
-    assert finished == [1]
+    def launch(*args, **kwargs):
+        (working / "qwen38-trial/report.json").write_text(json.dumps({"status": "PASS"}))
+        return SimpleNamespace(returncode=0, poll=lambda: 0)
+
+    monkeypatch.setattr(tracking_check, "check_live_tracking", missing)
+    monkeypatch.setattr(subprocess, "Popen", launch)
+    monkeypatch.setattr(supervisor, "supervise", lambda *a, **kw: {"status": "EXITED"})
+    exec(cells[1], env)
+    exec(cells[2], env)
+    assert finished == [0]
+    assert env["CONFIG"]["wandb_mode"] == "online" and env["CONFIG"]["weave_enabled"]
     with zipfile.ZipFile(working / "qwen38-evidence.zip") as archive:
-        assert "dependency-setup.log" in archive.namelist()
+        assert json.loads(archive.read("report.json"))["status"] == "PASS"
+        proof = json.loads(archive.read("tracking-readback.json"))
+        assert proof["status"] == "DEGRADED"
+        assert proof["error_type"] == error_type.__name__
 
 
 def test_expired_setup_never_spawns_worker(started, monkeypatch):
@@ -186,6 +195,47 @@ def test_missing_worker_report_is_failure_even_with_zero_exit(started, monkeypat
     assert report["error_type"] == "MissingWorkerReport"
     with zipfile.ZipFile(working / "qwen38-evidence.zip") as archive:
         assert "worker.log" in archive.namelist()
+
+
+@pytest.mark.parametrize("status", ["passed", "incomplete"])
+def test_torchtpu_investigation_preserves_full_model_and_evidence(started, monkeypatch, status):
+    from qwen38_torch import session
+
+    cells, working, env, finished = started
+    exec(cells[1], env)
+    env["CONFIG"]["torch_comparison"] = True
+    calls = []
+
+    def investigation(config, directory, monitor, *, remaining_seconds):
+        assert remaining_seconds > 14400
+        calls.append("torch")
+        result = dict(status=status, production_enabled=False)
+        (directory / "torchtpu-comparison.json").write_text(json.dumps(result))
+        (directory / "progress.json").write_text('{"stage":"model"}')
+        candidate = directory / "torchtpu"
+        candidate.mkdir()
+        (candidate / "progress.json").write_text('{"phase":"vision"}')
+        (candidate / "vision.json").write_text('{"status":"passed"}')
+        return result
+
+    def launch(*args, **kwargs):
+        assert calls == ["torch"]
+        calls.append("model")
+        (working / "qwen38-trial/report.json").write_text(json.dumps({"status": "PASS"}))
+        return SimpleNamespace(returncode=0, poll=lambda: 0)
+
+    monkeypatch.setattr(session, "run_investigation", investigation)
+    monkeypatch.setattr(subprocess, "Popen", launch)
+    monkeypatch.setattr(supervisor, "supervise", lambda *a, **kw: {"status": "EXITED"})
+    exec(cells[2], env)
+    assert calls == ["torch", "model"] and finished == [0]
+    report = json.loads((working / "qwen38-trial/report.json").read_text())
+    assert report["status"] == "PASS" and report["torchtpu_investigation"]["status"] == status
+    with zipfile.ZipFile(working / "qwen38-evidence.zip") as z:
+        assert "torchtpu-comparison.json" in z.namelist()
+        assert json.loads(z.read("progress.json"))["stage"] == "model"
+        assert json.loads(z.read("torchtpu/progress.json"))["phase"] == "vision"
+        assert "torchtpu/vision.json" in z.namelist()
 
 
 def test_probe_selection_reaches_worker_before_launch(started, monkeypatch):
