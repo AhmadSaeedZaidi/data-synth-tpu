@@ -44,23 +44,53 @@ def cell(source, *, markdown=False):
     return out
 
 
-def embed_tracking_key(document, notebook_path, key_file):
-    """Use the previously authorized task key only in the private upload copy."""
+def _embed_private_env(document, notebook_path, env_assignments, *, mark_auth=False):
     notebook_path = Path(notebook_path)
     if not notebook_path.resolve().is_relative_to(ROOT / "output"):
         raise ValueError("Credential-bearing notebooks must stay under ignored output/")
     metadata_path = notebook_path.with_name("kernel-metadata.json")
     if json.loads(metadata_path.read_text()).get("is_private") is not True:
         raise ValueError("Task authentication requires a private notebook")
+    lines = ["import os"] + [
+        f"os.environ[{name!r}] = {value!r}" for name, value in env_assignments.items()
+    ]
+    authentication = cell("\n".join(lines) + "\n")
+    authentication["metadata"] = {"jupyter": {"source_hidden": True}}
+    document["cells"].insert(0, authentication)
+    if mark_auth:
+        document["metadata"]["qwen38_tpu"] = {"private_task_authentication": True}
+    notebook_path.chmod(0o600)
+    notebook_path.write_text(json.dumps(document, indent=2) + "\n")
+
+
+def embed_tracking_key(document, notebook_path, key_file):
+    """Use the previously authorized task key only in the private upload copy."""
     key = Path(key_file).read_text().strip()
     if not key:
         raise ValueError("Task tracking key is empty")
-    authentication = cell("import os\nos.environ['WANDB_API_KEY'] = " + repr(key) + "\n")
-    authentication["metadata"] = {"jupyter": {"source_hidden": True}}
-    document["cells"].insert(0, authentication)
-    document["metadata"]["qwen38_tpu"] = {"private_task_authentication": True}
-    notebook_path.chmod(0o600)
-    notebook_path.write_text(json.dumps(document, indent=2) + "\n")
+    _embed_private_env(document, notebook_path, {"WANDB_API_KEY": key}, mark_auth=True)
+
+
+def embed_hf_token(document, notebook_path, env_or_key_file):
+    """Embed HF Hub token from a .env or key file into a private upload notebook."""
+    raw = Path(env_or_key_file).read_text()
+    token = ""
+    for line in raw.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if stripped.startswith("HF_TOKEN="):
+            token = stripped.split("=", 1)[1].strip().strip("'\"")
+            break
+    if not token:
+        token = raw.strip()
+    if not token:
+        raise ValueError("HF token file is empty")
+    _embed_private_env(
+        document,
+        notebook_path,
+        {"HF_TOKEN": token, "HUGGING_FACE_HUB_TOKEN": token},
+    )
 
 
 def build(
@@ -70,6 +100,7 @@ def build(
     evaluation_bundle=None,
     synthesis_bundle=None,
     embed_key_file=None,
+    embed_hf_file=None,
     batch_sizes=None,
     requests=None,
     expert_compute="bf16",
@@ -578,6 +609,8 @@ if _process.returncode or _failed:
     )
     if embed_key_file:
         embed_tracking_key(document, notebook / "qwen38-v5e8.ipynb", embed_key_file)
+    if embed_hf_file:
+        embed_hf_token(document, notebook / "qwen38-v5e8.ipynb", embed_hf_file)
     (destination / "build.json").write_text(
         json.dumps(
             dict(
@@ -620,6 +653,11 @@ def main():
         type=Path,
         help="Embed the authorized task key only in the private notebook under ignored output/.",
     )
+    parser.add_argument(
+        "--embed-hf-file",
+        type=Path,
+        help="Embed HF_TOKEN from a .env or key file in the private notebook under output/.",
+    )
     parser.add_argument("--kaggle-username", help="Kaggle username (or KAGGLE_USERNAME env var)")
     parser.add_argument("--wandb-entity", help="W&B entity (or WANDB_ENTITY env var)")
     args = parser.parse_args()
@@ -630,6 +668,7 @@ def main():
             evaluation_bundle=args.evaluation_bundle,
             synthesis_bundle=args.synthesis_bundle,
             embed_key_file=args.embed_key_file,
+            embed_hf_file=args.embed_hf_file,
             batch_sizes=args.batch_sizes,
             requests=args.requests,
             expert_compute=args.expert_compute,

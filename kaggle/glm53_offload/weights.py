@@ -8,6 +8,7 @@ non-expert tensors from immutable safetensors shards.
 from __future__ import annotations
 
 import json
+import os
 import re
 import struct
 import time
@@ -38,10 +39,18 @@ def hf_url(repo, revision, filename):
     )
 
 
+def _hf_auth_headers(url):
+    token = (os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN") or "").strip()
+    if token and urllib.parse.urlparse(url).hostname in {"huggingface.co", "hf.co"}:
+        return {"Authorization": f"Bearer {token}"}
+    return {}
+
+
 def fetch_json(url):
+    request = urllib.request.Request(url, headers=_hf_auth_headers(url))
     for attempt in range(4):
         try:
-            with urllib.request.urlopen(url, timeout=30) as response:
+            with urllib.request.urlopen(request, timeout=30) as response:
                 return json.load(response)
         except (OSError, urllib.error.URLError, json.JSONDecodeError):
             if attempt == 3:
@@ -70,10 +79,9 @@ class RangeFile:
     def _range(self, offset, length):
         end = offset + length - 1
         url = self.url + ("&" if "?" in self.url else "?") + f"range={offset}-{end}"
-        request = urllib.request.Request(
-            url,
-            headers={"Range": f"bytes={offset}-{end}", "Accept-Encoding": "identity"},
-        )
+        headers = {"Range": f"bytes={offset}-{end}", "Accept-Encoding": "identity"}
+        headers.update(_hf_auth_headers(url))
+        request = urllib.request.Request(url, headers=headers)
         for attempt in range(self.attempts):
             try:
                 with urllib.request.urlopen(request, timeout=120) as response:
